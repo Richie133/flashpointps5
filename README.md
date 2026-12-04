@@ -6,7 +6,8 @@ like the [Flashpoint Launcher](https://github.com/FlashpointProject/launcher):
 Arcade and Theatre, search, a filter sidebar, a tile grid and a details panel.
 The library downloads itself from Flashpoint's servers, so no PC is needed.
 Flash plays in [Ruffle Flash PS5](https://github.com/ZiZc3/Ruffle-Flash-PS5),
-including Flash from Dagobah, PiczoGame, swfchan, Flash Museum or any `.swf` link.
+including Flash from Dagobah, PiczoGame, swfchan, Flash Museum, ArcadePrehacks,
+the Internet Archive, your own uploaded `.swf` files or any `.swf` link.
 
 This is an unofficial port. It is not made or endorsed by Flashpoint Archive.
 
@@ -54,7 +55,8 @@ A library copied from a PC still works: put Flashpoint Infinity's
 | Play the selected entry | **Cross** | Double-click the tile, or click **Play**; Enter |
 | Search | **Triangle**, then **Cross** (the system keyboard, or the app's own if that won't open) | Just type |
 | Sort (title, date added, developer, release date, random) | **Square** | Click the sort menus |
-| Filters (all, plays on PS5, recently played, downloaded, platforms) | Left from the grid, then **Cross** | Click the sidebar |
+| Filters (all, plays on PS5, recently played, downloaded, most played, platforms, genres, where from) | Left from the grid, then **Cross** | Click the sidebar |
+| Rate a game (0 to 5 stars) | **Square** in the details panel | Click a star |
 | Play any .swf link | **Options** | Web, then "Play a .swf link" |
 | Back, clear the search | **Circle** | Esc, Backspace |
 
@@ -66,10 +68,20 @@ work too (Config can turn them off).
 
 The Web page lists Flash from **Dagobah** (newest, most liked, games, music
 videos, loops), **PiczoGame** (games, animations, Flash loops), **swfchan**
-(its clean games, stories and music-loop categories) and **Flash Museum**
-(games, animations, Hall of Fame and genres), read from those sites' own pages
-when you open them. Search works on all four: Dagobah and Flash Museum have
-their own, and PiczoGame and swfchan lists are matched by title as they load.
+(its clean games, stories and music-loop categories), **Flash Museum**
+(games, animations, Hall of Fame and genres), **ArcadePrehacks** (newest,
+popular, top rated, featured and genres) and the **Internet Archive**'s Flash
+software library (most played, newest, A to Z and its showcase), read from
+those sites' own pages when you open them. Search works on all of them:
+Dagobah, Flash Museum and the Internet Archive have their own, and the other
+lists are matched by title as they load. ArcadePrehacks games that are HTML5
+rather than Flash open in the PS5 browser.
+
+If a Flash Museum file is gone (its server answers 404), the app plays the same
+game from Flashpoint instead when the library has it.
+
+**My uploads** lists `.swf` files you've uploaded from a phone or PC (see
+Profile).
 Choosing
 **Play in Ruffle** finds the `.swf` on the entry's page, downloads it and opens
 it in Ruffle Flash. Entries a site marks as adult are hidden unless you turn
@@ -78,6 +90,32 @@ them on in Config.
 **Play a .swf link** takes any address: a `.swf` file, or a page with one.
 
 ![Web](docs/media/web.png)
+
+### Genres and where from
+
+The Arcade and Theatre sidebars have genre filters (Action, Puzzle, Tower
+Defense, Dress-Up and more for games; Comedy, Music, Parody, Stick Figure and
+more for animations) and **Where from** filters for games first posted on
+Newgrounds, Kongregate, Armor Games, Miniclip or Albino Blacksheep. Both use
+Flashpoint's own tags and source fields, so they work offline.
+
+### Profile
+
+A profile page for the person using this PS5, laid out like an old video-site
+channel page: a picture, a name, an about section, and sections for most
+played, top rated, recently played, your uploads and stats. **Edit profile**
+changes the name and about text, moves sections up or down or hides them, and
+picks a layout (Classic, Banner or Cards) and a colour.
+
+The picture (PNG, JPEG or animated GIF, up to 4 MB) and your own `.swf` files
+are uploaded from a phone or PC on the same network: open the address shown on
+the About page and go to **Me**. Uploaded games show on the Web page under My
+uploads and play in Ruffle.
+
+Everything stays on this PS5 (`/data/fpps5/profile`). Comments, friends and a
+chat room need a server and are planned for a later version.
+
+![Profile](docs/media/profile.png)
 
 ### Config
 

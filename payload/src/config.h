@@ -33,6 +33,7 @@ typedef struct fp_config {
   char metadata_sources[2][256];   /* FPFSS servers the library downloads from */
   int n_metadata_sources;
   char cache_path[FP_PATH_MAX];    /* temporary downloads, web thumbnails, SWFs */
+  char profile_path[FP_PATH_MAX];  /* the player's profile, picture, ratings and uploads */
   int web_adult;                   /* show adult entries from web sources */
 
   /* Ruffle Flash PS5 (ZiZc3/Ruffle-Flash-PS5) hand-off. */

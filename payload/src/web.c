@@ -26,6 +26,9 @@
 
 #include "config.h"
 #include "launch.h"
+#include "library.h"
+#include "profile.h"
+#include "../third_party/cjson/cJSON.h"
 #include "net.h"
 #include "util.h"
 
@@ -87,7 +90,8 @@ static int allowed_host(const char *url) {
   host_of(url, host, sizeof host);
   return host_is(host, "dagobah.net") || host_is(host, "piczogame.net") ||
          host_is(host, "swfchan.com") || host_is(host, "swfchan.net") ||
-         host_is(host, "flashmuseum.net");
+         host_is(host, "flashmuseum.net") || host_is(host, "arcadeprehacks.com") ||
+         host_is(host, "archive.org");
 }
 
 /* HTML entities that turn up in links and titles. */
@@ -303,11 +307,27 @@ static const list_def_t k_fm_lists[] = {
   {"tower-defense", "Tower defense"}, {"escape-the-room", "Escape the room"},
   {"racing", "Racing"}, {"sports", "Sports"}, {"stick", "Stick"}, {NULL, NULL}};
 
+/* ArcadePrehacks: the home page is the newest; /category/all/popularity.html
+ * and the genres /category/NAME.html, each continuing as .../N.html. */
+static const list_def_t k_aph_lists[] = {
+  {"new", "Newest"}, {"popularity", "Popular this month"}, {"rating", "Top rated"},
+  {"featured", "Featured"}, {"Action", "Action"}, {"Adventure", "Adventure"}, {"Arcade", "Arcade"},
+  {"Beat-em-Up", "Beat 'em up"}, {"Defence", "Defence"}, {"Puzzle", "Puzzle"}, {"Racing", "Racing"},
+  {"RPG", "RPG"}, {"Shooting", "Shooting"}, {"Strategy", "Strategy"},
+  {"Tower-Defence", "Tower defence"}, {NULL, NULL}};
+/* Internet Archive's Flash collection, through its search API. */
+static const list_def_t k_ia_lists[] = {
+  {"popular", "Most played"}, {"new", "Newest"}, {"showcase", "Showcase"}, {"az", "A to Z"}, {NULL, NULL}};
+static const list_def_t k_upload_lists[] = {{"all", "All uploads"}, {NULL, NULL}};
+
 static const site_def_t k_sites[] = {
   {"dagobah", "Dagobah", "https://dagobah.net/", k_dagobah_lists, 1},
   {"piczogame", "PiczoGame", "https://piczogame.net/", k_piczo_lists, 0},
   {"swfchan", "swfchan", "https://swfchan.com/", k_swfchan_lists, 0},
   {"flashmuseum", "Flash Museum", "https://flashmuseum.net/", k_fm_lists, 1},
+  {"arcadeprehacks", "ArcadePrehacks", "https://www.arcadeprehacks.com/", k_aph_lists, 0},
+  {"archive", "Internet Archive", "https://archive.org/details/softwarelibrary_flash", k_ia_lists, 1},
+  {"uploads", "My uploads", "", k_upload_lists, 0},
   {NULL, NULL, NULL, NULL, 0}};
 
 static const site_def_t *find_site(const char *id) {
@@ -380,6 +400,38 @@ static int list_url(const char *site, const char *list, const char *q, int page,
                                                 : "categories-gameclean.shtml";
     if (page > 1) ok = 0; /* one page each */
     sb_printf(&sb, "https://swfchan.com/%s", file);
+  } else if (!strcmp(site, "arcadeprehacks")) {
+    const char *l = list && list[0] ? list : "new";
+    int known = 0;
+    for (int i = 0; k_aph_lists[i].id; i++) known |= !strcmp(k_aph_lists[i].id, l);
+    if (!known) l = "new";
+    if (!strcmp(l, "new")) {
+      if (page <= 1) sb_append(&sb, "https://www.arcadeprehacks.com/");
+      else sb_printf(&sb, "https://www.arcadeprehacks.com/category/all/%d.html", page);
+    } else {
+      const int all = !strcmp(l, "popularity") || !strcmp(l, "rating") || !strcmp(l, "featured");
+      if (page <= 1) sb_printf(&sb, "https://www.arcadeprehacks.com/category/%s%s.html", all ? "all/" : "", l);
+      else sb_printf(&sb, "https://www.arcadeprehacks.com/category/%s%s/%d.html", all ? "all/" : "", l, page);
+    }
+  } else if (!strcmp(site, "archive")) {
+    const char *l = list && list[0] ? list : "popular";
+    sb_t qq;
+    sb_init(&qq);
+    sb_append(&qq, !strcmp(l, "showcase") ? "collection:softwarelibrary_flash_showcase" : "collection:softwarelibrary_flash");
+    if (q && q[0]) {
+      sb_append(&qq, " AND title:(");
+      for (const char *c = q; *c; c++) { /* words only: the query language's symbols are dropped */
+        if (isalnum((unsigned char)*c) || *c == ' ' || (unsigned char)*c >= 0x80) sb_appendn(&qq, c, 1);
+      }
+      sb_append(&qq, ")");
+    }
+    const char *sort = !strcmp(l, "new") ? "addeddate desc" : !strcmp(l, "az") ? "titleSorter asc" : "downloads desc";
+    sb_append(&sb, "https://archive.org/advancedsearch.php?q=");
+    url_encode_q(&sb, qq.buf, 1);
+    sb_append(&sb, "&fl%5B%5D=identifier&fl%5B%5D=title&sort%5B%5D=");
+    url_encode_q(&sb, sort, 1);
+    sb_printf(&sb, "&rows=36&page=%d&output=json", page);
+    sb_free(&qq);
   } else if (!strcmp(site, "flashmuseum")) {
     if (q && q[0]) { /* WordPress's own search */
       sb_append(&sb, "https://flashmuseum.net/");
@@ -699,6 +751,93 @@ static void parse_flashmuseum(const char *page_url, const char *html, items_t *o
   }
 }
 
+/* ArcadePrehacks: /game/ID/SLUG.html links, each around its picture
+ * (/img/NAME.png, alt = title) and again with the title as text. */
+static void parse_aph(const char *page_url, const char *html, items_t *out) {
+  const char *pos = html;
+  attr_t a;
+  while (next_attr(html, &pos, &a)) {
+    if (a.is_src) continue;
+    char href[1024], abs[1024];
+    if (a.len >= sizeof href) continue;
+    memcpy(href, a.at, a.len);
+    href[a.len] = 0;
+    absolutize(page_url, href, abs, sizeof abs);
+    const char *g = strstr(abs, "/game/");
+    if (!g || !isdigit((unsigned char)g[6]) || !str_ends_with_ci(abs, ".html")) continue;
+    if (!strstr(abs, "arcadeprehacks.com/") ) continue;
+    web_item_t *w = NULL;
+    for (int i = 0; i < out->n; i++) {
+      if (!strcmp(out->items[i].page, abs)) w = &out->items[i];
+    }
+    if (!w) {
+      w = items_add(out);
+      str_lcpy(w->page, abs, sizeof w->page);
+    }
+    const char *gt = strchr(pos, '>');
+    const char *end = strcasestr(pos, "</a>");
+    if (!gt || !end || gt > end || end - gt > 3000) continue;
+    char text[256] = "";
+    strip_tags(gt + 1, (size_t)(end - gt - 1), text, sizeof text);
+    const char *img = strcasestr(gt, "<img");
+    if (img && img < end) {
+      const char *ip = img;
+      attr_t ia;
+      while (!w->thumb[0] && next_attr(img, &ip, &ia) && ia.at < end) {
+        if (!ia.is_src || ia.len >= 1000) continue;
+        char raw[1024];
+        memcpy(raw, ia.at, ia.len);
+        raw[ia.len] = 0;
+        absolutize(page_url, raw, w->thumb, sizeof w->thumb);
+      }
+      const char *alt = strcasestr(img, "alt=");
+      if (!text[0] && alt && alt < end) {
+        alt += 4;
+        char qc = (*alt == '"' || *alt == '\'') ? *alt++ : 0;
+        size_t n = qc ? strcspn(alt, qc == '"' ? "\"" : "'") : strcspn(alt, " >");
+        strip_tags(alt, n, text, sizeof text);
+      }
+    }
+    if (text[0] && strlen(text) > strlen(w->title)) str_lcpy(w->title, text, sizeof w->title);
+  }
+  for (int i = 0; i < out->n; i++) {
+    web_item_t *w = &out->items[i];
+    if (w->title[0]) continue;
+    const char *slug = strrchr(w->page, '/') + 1;
+    char t[256];
+    title_from_file(slug, strcspn(slug, "."), t, sizeof t);
+    for (char *c = t; *c; c++) {
+      if (*c == '-') *c = ' ';
+    }
+    str_lcpy(w->title, t, sizeof w->title);
+  }
+}
+
+/* Internet Archive's search API: {"response":{"numFound":N,"docs":[{identifier,title}]}} */
+static void parse_archive(const char *html, items_t *out, int page, int *more) {
+  cJSON *root = cJSON_Parse(html);
+  cJSON *resp = cJSON_GetObjectItemCaseSensitive(root, "response");
+  cJSON *docs = cJSON_GetObjectItemCaseSensitive(resp, "docs");
+  double found = cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(resp, "numFound"));
+  cJSON *d;
+  cJSON_ArrayForEach(d, docs) {
+    cJSON *id = cJSON_GetObjectItemCaseSensitive(d, "identifier");
+    cJSON *title = cJSON_GetObjectItemCaseSensitive(d, "title");
+    if (!cJSON_IsString(id) || strpbrk(id->valuestring, "/?#\"")) continue;
+    web_item_t *w = items_add(out);
+    snprintf(w->page, sizeof w->page, "https://archive.org/details/%s", id->valuestring);
+    snprintf(w->thumb, sizeof w->thumb, "https://archive.org/services/img/%s", id->valuestring);
+    test_rewrite(w->thumb, sizeof w->thumb);
+    const char *t = cJSON_IsString(title) ? title->valuestring
+                    : cJSON_IsArray(title) && cJSON_IsString(cJSON_GetArrayItem(title, 0))
+                        ? cJSON_GetArrayItem(title, 0)->valuestring
+                        : id->valuestring;
+    str_lcpy(w->title, t, sizeof w->title);
+  }
+  *more = found == found && found > page * 36.0;
+  cJSON_Delete(root);
+}
+
 /* Every word of the query appears in the title. */
 static int title_matches(const char *title, const char *q) {
   char words[256];
@@ -722,10 +861,16 @@ static int list_page(const site_def_t *def, const char *list, const char *q, int
   if (!strcmp(def->id, "dagobah")) parse_dagobah(url, html, items);
   else if (!strcmp(def->id, "piczogame")) parse_piczogame(url, html, items);
   else if (!strcmp(def->id, "flashmuseum")) parse_flashmuseum(url, html, items);
-  else parse_swfchan(url, html, items);
+  else if (!strcmp(def->id, "arcadeprehacks")) parse_aph(url, html, items);
+  else if (!strcmp(def->id, "archive")) {
+    parse_archive(html, items, page, more);
+    free(html);
+    return 0;
+  } else parse_swfchan(url, html, items);
   char next[64];
   if (!strcmp(def->id, "piczogame")) snprintf(next, sizeof next, "-page%d.html", page + 1);
   else if (!strcmp(def->id, "flashmuseum")) snprintf(next, sizeof next, "/page/%d/", page + 1);
+  else if (!strcmp(def->id, "arcadeprehacks")) snprintf(next, sizeof next, "/%d.html", page + 1);
   else snprintf(next, sizeof next, "page=%d", page + 1);
   if (strcmp(def->id, "swfchan")) *more = strstr(html, next) != NULL;
   free(html);
@@ -740,6 +885,24 @@ char *web_list_json(const char *site, const char *list, const char *q, int page,
   if (!def) return str_dup("{\"error\":\"unknown source\",\"items\":[]}");
   if (page < 1) page = 1;
   if (!list) list = "";
+  if (!strcmp(def->id, "uploads")) { /* the player's own .swf files, newest first */
+    upload_t *u = NULL;
+    int n = uploads_list(&u);
+    sb_t sb;
+    sb_init(&sb);
+    sb_append(&sb, "{\"items\":[");
+    int shown = 0;
+    for (int i = 0; i < n; i++) {
+      if (q && q[0] && !title_matches(u[i].title, q)) continue;
+      if (shown++) sb_append(&sb, ",");
+      sb_append(&sb, "{\"title\":");
+      sb_json_str(&sb, u[i].title);
+      sb_printf(&sb, ",\"page\":\"upload://%s\",\"swf\":\"\",\"thumb\":\"\",\"adult\":false}", u[i].id);
+    }
+    sb_append(&sb, "],\"more\":false,\"next\":2,\"hidden\":0,\"source\":\"My uploads\"}");
+    free(u);
+    return sb_steal(&sb);
+  }
   const int searching = q && q[0];
   int local = searching && !def->searchable;
 
@@ -1032,6 +1195,113 @@ static void safe_name(const char *title, char *out, size_t size) {
   if (!o) str_lcpy(out, "flash", size);
 }
 
+/* Internet Archive: the item's metadata names its files; the .swf it starts
+ * in Ruffle (emulator_start), or else the biggest one. */
+static int resolve_archive(const char *url, const char *dest, char *err, size_t errlen) {
+  const char *id = strstr(url, "/details/") + 9;
+  char ident[256], meta[512];
+  size_t n = strcspn(id, "/?#");
+  if (n == 0 || n >= sizeof ident) {
+    snprintf(err, errlen, "that isn't an Internet Archive item");
+    return -1;
+  }
+  memcpy(ident, id, n);
+  ident[n] = 0;
+  snprintf(meta, sizeof meta, "https://archive.org/metadata/%s", ident);
+  size_t len = 0;
+  char *json = fetch_page(meta, &len);
+  cJSON *root = json ? cJSON_Parse(json) : NULL;
+  free(json);
+  if (!root) {
+    snprintf(err, errlen, "Internet Archive didn't answer");
+    return -1;
+  }
+  const char *pick = NULL;
+  double best = -1;
+  cJSON *md = cJSON_GetObjectItemCaseSensitive(root, "metadata");
+  cJSON *start = cJSON_GetObjectItemCaseSensitive(md, "emulator_start");
+  cJSON *f;
+  cJSON_ArrayForEach(f, cJSON_GetObjectItemCaseSensitive(root, "files")) {
+    cJSON *name = cJSON_GetObjectItemCaseSensitive(f, "name");
+    if (!cJSON_IsString(name) || !str_ends_with_ci(name->valuestring, ".swf")) continue;
+    if (cJSON_IsString(start) && !strcmp(start->valuestring, name->valuestring)) {
+      pick = name->valuestring;
+      break;
+    }
+    cJSON *sz = cJSON_GetObjectItemCaseSensitive(f, "size");
+    double v = cJSON_IsString(sz) ? atof(sz->valuestring) : cJSON_GetNumberValue(sz);
+    if (v != v) v = 0; // NaN
+    if (v > best) {
+      best = v;
+      pick = name->valuestring;
+    }
+  }
+  int rc = -1;
+  if (!pick) {
+    snprintf(err, errlen, "this item has no .swf file");
+  } else {
+    sb_t sb;
+    sb_init(&sb);
+    sb_printf(&sb, "https://archive.org/download/%s/", ident);
+    for (const unsigned char *c = (const unsigned char *)pick; *c; c++) {
+      if (isalnum(*c) || strchr("-_.~/", *c)) sb_appendn(&sb, (const char *)c, 1);
+      else sb_printf(&sb, "%%%02X", *c);
+    }
+    LOG("web: trying %s", sb.buf);
+    int budget = 1;
+    rc = resolve_swf(sb.buf, url, dest, 3, &budget, err, errlen); /* a file, not a page to follow */
+    sb_free(&sb);
+  }
+  cJSON_Delete(root);
+  return rc;
+}
+
+/* Flash Museum's player names flashmuseum.s3.amazonaws.com/<ID>.swf, and the
+ * ID is a Flashpoint one: when that file is missing, the entry can come
+ * from Flashpoint itself. Puts the ID in `id` when the library has it. */
+static int flashpoint_fallback(const char *err, char *id, size_t size) {
+  const char *s3 = strstr(err, "flashmuseum.s3.amazonaws.com/");
+  if (!s3) return 0;
+  s3 += strlen("flashmuseum.s3.amazonaws.com/");
+  char uuid[40];
+  size_t n = strspn(s3, "0123456789abcdefABCDEF-");
+  if (n != 36) return 0;
+  memcpy(uuid, s3, n);
+  uuid[n] = 0;
+  launch_info_t li;
+  if (lib_launch_info(uuid, NULL, &li)) {
+    LOG("web: Flash Museum's file %s is missing, and the library doesn't have that entry", uuid);
+    return 0;
+  }
+  LOG("web: Flash Museum's file is missing; playing Flashpoint's %s instead", uuid);
+  str_lcpy(id, uuid, size);
+  return 1;
+}
+
+/* ArcadePrehacks' newer games are HTML5 (/html5game/N/index.htm): those open
+ * in the PS5's browser. */
+static int html5_page(const char *url, char *out, size_t size) {
+  if (!strstr(url, "arcadeprehacks.com/")) return 0;
+  size_t len = 0;
+  char *html = fetch_page(url, &len);
+  const char *h = html ? strstr(html, "/html5game/") : NULL;
+  int ok = 0;
+  if (h) {
+    const char *s0 = h;
+    while (s0 > html && !strchr("\"' =(", s0[-1])) s0--;
+    size_t n = strcspn(h, "\"' )>");
+    char raw[1024];
+    if ((size_t)(h - s0) + n < sizeof raw) {
+      memcpy(raw, s0, (size_t)(h - s0) + n);
+      raw[(size_t)(h - s0) + n] = 0;
+      absolutize(url, raw, out, size);
+      ok = 1;
+    }
+  }
+  free(html);
+  return ok;
+}
+
 static void *job_main(void *arg) {
   (void)arg;
   char url[2048], title[256], key[17];
@@ -1052,14 +1322,30 @@ static void *job_main(void *arg) {
   mkdirs(dir);
 
   int rc = 0;
-  if (!is_file(swf) || !is_swf_file(swf)) {
-    job_stage(str_ends_with_ci(url, ".swf") ? "Downloading" : "Finding the Flash file");
-    int budget = 8;
-    rc = resolve_swf(url, NULL, swf, 0, &budget, err, sizeof err);
-  }
   char msg[1024];
   const char *status = "launched";
-  if (rc) {
+  if (!strncmp(url, "upload://", 9)) {
+    /* the player's own file: copied beside the other web files for Ruffle */
+    char src[FP_PATH_MAX];
+    if (upload_path(url + 9, src, sizeof src)) {
+      rc = -1;
+      snprintf(err, sizeof err, "the uploaded file is gone");
+    } else if (!is_file(swf) && copy_file(src, swf)) {
+      rc = -1;
+      snprintf(err, sizeof err, "couldn't copy it for Ruffle Flash");
+    }
+  } else if (!is_file(swf) || !is_swf_file(swf)) {
+    job_stage(str_ends_with_ci(url, ".swf") ? "Downloading" : "Finding the Flash file");
+    int budget = 8;
+    if (strstr(url, "://archive.org/details/")) rc = resolve_archive(url, swf, err, sizeof err);
+    else rc = resolve_swf(url, NULL, swf, 0, &budget, err, sizeof err);
+  }
+  char other[1024] = "";
+  if (rc && flashpoint_fallback(err, other, sizeof other)) status = "flashpoint";
+  else if (rc && html5_page(url, other, sizeof other)) status = "browser";
+  if (rc && other[0]) {
+    str_lcpy(msg, other, sizeof msg); /* a Flashpoint ID, or a page for the browser */
+  } else if (rc) {
     status = "error";
     snprintf(msg, sizeof msg, "Couldn't get the Flash file: %s", err[0] ? err : "unknown error");
   } else {
@@ -1079,7 +1365,7 @@ static void *job_main(void *arg) {
 }
 
 char *web_play_json(const char *url, const char *title, const char *source) {
-  if (!url || strncasecmp(url, "http", 4)) {
+  if (!url || (strncasecmp(url, "http", 4) && strncmp(url, "upload://", 9))) {
     return str_dup("{\"status\":\"error\",\"message\":\"That isn't a web address (it should start with http:// or https://).\"}");
   }
   char key[17];

@@ -115,9 +115,12 @@ const Step kTour[] = {
     {"move:180,878", 0.2f, nullptr},
     {"click", 3.0f, "14b-web-flash-museum"},
     {"wheel:-6", 1.0f, "14c-web-sidebar-scrolled"},
-    {"tab:4", 1.5f, "15-logs"},
-    {"tab:5", 0.8f, "16-config"},
-    {"tab:6", 0.8f, "17-about"},
+    {"tab:4", 2.5f, "15-profile"},
+    {"cross", 0.6f, "15b-profile-edit"},
+    {"circle", 0.3f, nullptr},
+    {"tab:5", 1.5f, "16-logs"},
+    {"tab:6", 0.8f, "17-config"},
+    {"tab:7", 0.8f, "18-about"},
 };
 
 hui::InputFrame press(const std::string &n)
@@ -288,6 +291,15 @@ int main(int argc, char **argv)
         return picture("23-synced-home") && ok ? 0 : 1;
     }
 
+    if (tour && std::strcmp(tour, "profile") == 0)
+    {
+        // the Profile tab with whatever layout the payload has saved
+        const char *name = std::getenv("FP_SHOT");
+        app.open_tab(4);
+        run(3.0f);
+        return picture(name ? name : "40-profile") ? 0 : 1;
+    }
+
     if (tour && std::strcmp(tour, "themes") == 0)
     {
         // every theme on the Arcade (Config's first row cycles them), then
@@ -303,7 +315,7 @@ int main(int argc, char **argv)
             app.open_tab(1);
             run(2.5f);
             ok = picture(std::string("30-theme-") + name) && ok;
-            app.open_tab(5);
+            app.open_tab(6);
             run(0.3f);
             if (std::strcmp(name, "y8") == 0)
                 ok = picture("31-theme-y8-config") && ok;

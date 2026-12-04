@@ -16,6 +16,7 @@
 
 #include "api.h"
 #include "config.h"
+#include "profile.h"
 #include "gamedata.h"
 #include "gameserver.h"
 #include "httpd.h"
@@ -73,6 +74,12 @@ int main(int argc, char **argv) {
   char ui_url[128];
   snprintf(ui_url, sizeof ui_url, "http://127.0.0.1:%d/", g_cfg.ui_port);
 
+  profile_init();
+  {
+    char spool[FP_PATH_MAX];
+    path_join(spool, sizeof spool, g_cfg.cache_path, "incoming");
+    httpd_set_spool("/api/uploads", spool);
+  }
   if (httpd_start(g_cfg.ui_port, api_handle, NULL)) {
     /* Most likely we're already running: just bring the UI up again. */
     LOG("UI port %d is taken - assuming Flashpoint PS5 is already running", g_cfg.ui_port);

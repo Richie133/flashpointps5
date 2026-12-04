@@ -23,6 +23,41 @@
 
 #define HDR_MAX (32 * 1024)
 #define BODY_MAX (4 * 1024 * 1024)
+#define SPOOL_MAX (256L * 1024 * 1024)
+
+static char g_spool_prefix[64], g_spool_dir[512];
+
+void httpd_set_spool(const char *prefix, const char *dir) {
+  str_lcpy(g_spool_prefix, prefix, sizeof g_spool_prefix);
+  str_lcpy(g_spool_dir, dir, sizeof g_spool_dir);
+}
+
+/* Saves a body to a file: what's already read, then the rest. 0 or -1. */
+static int spool_body(int fd, const char *already, size_t have, long total, char *path, size_t psize) {
+  static unsigned counter;
+  mkdirs(g_spool_dir);
+  snprintf(path, psize, "%s/incoming-%u.part", g_spool_dir, __sync_fetch_and_add(&counter, 1));
+  FILE *f = fopen(path, "wb");
+  if (!f) return -1;
+  size_t got = have < (size_t)total ? have : (size_t)total;
+  int ok = fwrite(already, 1, got, f) == got;
+  char chunk[65536];
+  while (ok && got < (size_t)total) {
+    size_t want = (size_t)total - got < sizeof chunk ? (size_t)total - got : sizeof chunk;
+    ssize_t n = recv(fd, chunk, want, 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    ok = fwrite(chunk, 1, (size_t)n, f) == (size_t)n;
+    got += (size_t)n;
+  }
+  fclose(f);
+  if (!ok || got < (size_t)total) {
+    unlink(path);
+    path[0] = 0;
+    return -1;
+  }
+  return 0;
+}
 
 typedef struct server {
   int fd;
@@ -375,7 +410,16 @@ static void *conn_main(void *arg) {
     buf[hl] = saved;
     size_t extra = have - (size_t)hl; /* bytes after the head */
 
-    if (!bad && req->content_length > 0) {
+    int spool = !bad && req->content_length > 0 && g_spool_prefix[0] && !strcmp(req->method, "POST") &&
+                !strncmp(req->path, g_spool_prefix, strlen(g_spool_prefix));
+    if (spool) {
+      if (req->content_length > SPOOL_MAX ||
+          spool_body(c->fd, buf + hl, extra, req->content_length, req->body_file, sizeof req->body_file))
+        bad = 1;
+      size_t used = (size_t)hl + (extra < (size_t)req->content_length ? extra : (size_t)req->content_length);
+      memmove(buf, buf + used, have - used);
+      have -= used;
+    } else if (!bad && req->content_length > 0) {
       if (req->content_length > BODY_MAX) {
         bad = 1;
       } else {
@@ -411,6 +455,7 @@ static void *conn_main(void *arg) {
       if (!req->responded) http_respond_text(req, 404, "not found\n");
     }
     int keep = req->keep_alive;
+    if (req->body_file[0]) unlink(req->body_file); /* the handler moves what it keeps */
     free(req->body);
     free(req);
     served++;

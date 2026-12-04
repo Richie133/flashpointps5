@@ -20,6 +20,7 @@ typedef struct http_req {
   long content_length;
   char *body;               /* request body (NUL-terminated), may be NULL */
   size_t body_len;
+  char body_file[512];      /* or, for uploads, the body saved to this file */
   int keep_alive;
   int is_head;
   int is_proxy;             /* target was an absolute http:// URI */
@@ -30,6 +31,10 @@ typedef void (*http_handler_t)(http_req_t *req, void *ctx);
 
 /* Starts listening on 0.0.0.0:port in a background thread. 0 on success. */
 int httpd_start(int port, http_handler_t handler, void *ctx);
+
+/* Bodies of POSTs to paths starting with this prefix are saved to files in
+ * `dir` (up to 256 MB) instead of memory: uploads. */
+void httpd_set_spool(const char *prefix, const char *dir);
 
 /* Query/form helpers: copies the decoded value of `name` into buf.
  * Returns buf, or NULL when missing. */

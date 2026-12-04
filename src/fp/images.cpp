@@ -67,6 +67,11 @@ Images::~Images()
             GLuint id = entry.texture.id;
             glDeleteTextures(1, &id);
         }
+        for (const Texture &t : entry.frames)
+        {
+            GLuint id = t.id;
+            glDeleteTextures(1, &id);
+        }
     }
 }
 
@@ -92,9 +97,43 @@ Texture Images::get(const std::string &rel)
             const auto *data = reinterpret_cast<const unsigned char *>(bytes.data());
             // "RIFF" size "WEBP": Flash Museum's pictures; everything else goes to stb
             const bool webp = bytes.size() > 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0;
+            const bool gif = bytes.size() > 6 && bytes.compare(0, 4, "GIF8") == 0;
             int channels = 0;
+            if (gif)
+            {
+                // every frame of an animated GIF (up to 60), each as big as the first
+                int *delays = nullptr, frames = 0;
+                unsigned char *all = stbi_load_gif_from_memory(data, static_cast<int>(bytes.size()), &delays,
+                                                                &decoded.width, &decoded.height, &frames, &channels, 4);
+                if (all != nullptr && frames > 1)
+                {
+                    const std::size_t size = static_cast<std::size_t>(decoded.width) * decoded.height * 4;
+                    const int keep = std::min(frames, 60);
+                    for (int f = 0; f < keep; ++f)
+                    {
+                        std::vector<unsigned char> px(all + size * f, all + size * (f + 1));
+                        int w = decoded.width, h = decoded.height;
+                        shrink(px, w, h);
+                        if (f == 0)
+                            decoded.rgba = std::move(px);
+                        else
+                            decoded.more.push_back(std::move(px));
+                        decoded.delays.push_back(delays && delays[f] > 10 ? delays[f] : 100);
+                    }
+                    int w = decoded.width, h = decoded.height;
+                    std::vector<unsigned char> probe(4 * static_cast<std::size_t>(w) * h);
+                    shrink(probe, w, h); // the size every frame was shrunk to
+                    decoded.width = w;
+                    decoded.height = h;
+                }
+                if (all != nullptr)
+                    stbi_image_free(all);
+                if (delays != nullptr)
+                    stbi_image_free(delays);
+            }
             unsigned char *pixels =
-                webp ? WebPDecodeRGBA(data, bytes.size(), &decoded.width, &decoded.height)
+                !decoded.rgba.empty() ? nullptr
+                : webp ? WebPDecodeRGBA(data, bytes.size(), &decoded.width, &decoded.height)
                      : stbi_load_from_memory(data, static_cast<int>(bytes.size()), &decoded.width, &decoded.height,
                                              &channels, 4);
             if (pixels != nullptr)
@@ -113,6 +152,41 @@ Texture Images::get(const std::string &rel)
     });
     next_worker_ = (next_worker_ + 1) % 2;
     return entry.texture;
+}
+
+Texture Images::frame(const std::string &rel, double seconds)
+{
+    const Texture first = get(rel);
+    const auto it = entries_.find(rel);
+    if (it == entries_.end() || it->second.frames.empty())
+        return first;
+    const Entry &e = it->second;
+    int total = 0;
+    for (int d : e.delays)
+        total += d;
+    int t = total > 0 ? static_cast<int>(static_cast<long long>(seconds * 1000.0) % total) : 0;
+    for (std::size_t i = 0; i < e.delays.size(); ++i)
+    {
+        if (t < e.delays[i])
+            return i == 0 ? e.texture : e.frames[std::min(i - 1, e.frames.size() - 1)];
+        t -= e.delays[i];
+    }
+    return first;
+}
+
+void Images::forget(const std::string &rel)
+{
+    const auto it = entries_.find(rel);
+    if (it == entries_.end() || it->second.loading)
+        return;
+    std::vector<GLuint> ids;
+    if (it->second.texture.id)
+        ids.push_back(it->second.texture.id);
+    for (const Texture &t : it->second.frames)
+        ids.push_back(t.id);
+    if (!ids.empty())
+        glDeleteTextures(static_cast<GLsizei>(ids.size()), ids.data());
+    entries_.erase(it);
 }
 
 void Images::cancel_pending()
@@ -153,17 +227,22 @@ void Images::pump()
         }
         if (entry.texture.id != 0)
             continue; // a second download of the same picture
-        GLuint texture = 0;
-        glGenTextures(1, &texture);
-        glBindTexture(GL_TEXTURE_2D, texture);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, d.width, d.height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
-                     d.rgba.data());
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-        entry.texture = {texture, d.width, d.height};
+        const auto upload = [&](const std::vector<unsigned char> &px) {
+            GLuint texture = 0;
+            glGenTextures(1, &texture);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, d.width, d.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            return Texture{texture, d.width, d.height};
+        };
+        entry.texture = upload(d.rgba);
+        for (const auto &px : d.more)
+            entry.frames.push_back(upload(px));
+        entry.delays = d.delays;
     }
 
     if (entries_.size() > kMaxTextures)
@@ -183,6 +262,11 @@ void Images::pump()
             if (it->second.texture.id != 0)
             {
                 GLuint id = it->second.texture.id;
+                glDeleteTextures(1, &id);
+            }
+            for (const Texture &t : it->second.frames)
+            {
+                GLuint id = t.id;
                 glDeleteTextures(1, &id);
             }
             entries_.erase(it);

@@ -136,6 +136,7 @@ function route() {
   else if (r.view === 'game') renderGame(main, r.arg, r.q.get('src') || 'local');
   else if (r.view === 'stats') renderStats(main);
   else if (r.view === 'help') renderSetup(main);
+  else if (r.view === 'me') renderMe(main);
   else renderLibrary(main, 'library');
 }
 
@@ -669,6 +670,91 @@ async function renderStats(main) {
       h('span', { text: p.name }),
       h('span', { class: 'track' }, h('i', { style: `width:${Math.max(0.4, (p.count / max) * 100)}%` })),
       h('span', { class: 'n', text: fmt(p.count) })))));
+}
+
+/* ------------------------------------------------------------ me */
+
+/* The player's profile, kept on this PS5: name, bio and picture, plus .swf
+ * files uploaded from a phone or PC (they show under Web > My uploads in the
+ * app). Files go as the raw body of a POST, not a form. */
+async function renderMe(main) {
+  const box = h('section', { class: 'me' }, h('h1', { text: 'Your profile' }));
+  main.append(box);
+  let p;
+  try { p = (await getJSON('/api/profile')).data; } catch (e) { box.append(h('p', { text: e.message })); return; }
+  const prof = p.profile || {};
+  const pic = h('img', { class: 'avatar', alt: '', src: p.avatar && p.avatar.present ? `/api/profile/avatar?v=${p.avatar.version}` : '/img/logo.svg' });
+  const name = h('input', { type: 'text', maxlength: '40', value: prof.name || '', 'aria-label': 'Name' });
+  const bio = h('textarea', { maxlength: '600', rows: '4', 'aria-label': 'About you' });
+  bio.value = prof.bio || '';
+  const picFile = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/gif', 'aria-label': 'Picture' });
+  const send = async (url, body, what) => {
+    const r = await fetch(url, { method: 'POST', body });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.ok === false) throw new Error(j.error || `${what} failed (${r.status})`);
+    return j;
+  };
+  box.append(
+    h('div', { class: 'me-card' }, pic, h('div', { class: 'me-fields' },
+      h('label', {}, 'Name', name), h('label', {}, 'About you', bio),
+      h('div', { class: 'me-row' },
+        h('button', { class: 'btn', text: 'Save', onclick: async () => {
+          try { await send('/api/profile', JSON.stringify({ name: name.value, bio: bio.value }), 'Saving'); toast('Saved. The app shows it on its Profile page.'); }
+          catch (e) { toast(e.message); }
+        } })))),
+    h('h2', { text: 'Picture' }),
+    h('p', { class: 'muted', text: 'A PNG, JPEG or GIF (animated GIFs play on your profile), up to 4 MB.' }),
+    h('div', { class: 'me-row' }, picFile,
+      h('button', { class: 'btn', text: 'Upload picture', onclick: async () => {
+        const f = picFile.files[0];
+        if (!f) return toast('Choose a picture first.');
+        if (f.size > 4 * 1048576) return toast('That picture is bigger than 4 MB.');
+        try { await send('/api/profile/avatar', f, 'Uploading'); toast('Picture saved.'); go('me', null, true); }
+        catch (e) { toast(e.message); }
+      } }),
+      h('button', { class: 'btn', text: 'Remove picture', onclick: async () => {
+        try { await send('/api/profile/avatar?clear=1', '', 'Removing'); go('me', null, true); } catch (e) { toast(e.message); }
+      } })));
+
+  const swf = h('input', { type: 'file', accept: '.swf,application/x-shockwave-flash', 'aria-label': 'Flash file' });
+  const title = h('input', { type: 'text', maxlength: '120', placeholder: 'Title', 'aria-label': 'Title' });
+  const status = h('p', { class: 'muted', 'aria-live': 'polite' });
+  const list = h('ul', { class: 'uploads' });
+  const loadList = async () => {
+    let ups = [];
+    try { ups = (await getJSON('/api/uploads')).data; } catch (e) { status.textContent = e.message; }
+    list.replaceChildren(...(ups.length ? ups.map((u) => h('li', {},
+      h('span', { text: u.title }), h('span', { class: 'muted', text: ` ${mb(u.size)}` }),
+      h('button', { class: 'btn small', text: 'Delete', onclick: async () => {
+        if (!confirm(`Delete ${u.title}?`)) return;
+        await fetch(`/api/uploads/delete?id=${encodeURIComponent(u.id)}`, { method: 'POST' });
+        loadList();
+      } }))) : [h('li', { class: 'muted', text: 'Nothing uploaded yet.' })]));
+  };
+  swf.addEventListener('change', () => { if (swf.files[0] && !title.value) title.value = swf.files[0].name.replace(/\.swf$/i, '').replace(/[_-]+/g, ' '); });
+  box.append(
+    h('h2', { text: 'Your Flash files' }),
+    h('p', { class: 'muted', text: 'Upload .swf files you made or have the right to play. They stay on this PS5 and appear in the app under Web, My uploads.' }),
+    h('div', { class: 'me-row' }, swf, title,
+      h('button', { class: 'btn', text: 'Upload', onclick: async () => {
+        const f = swf.files[0];
+        if (!f) return toast('Choose a .swf file first.');
+        status.textContent = `Uploading ${f.name}…`;
+        try {
+          await send(`/api/uploads?title=${encodeURIComponent(title.value || f.name)}`, f, 'Uploading');
+          status.textContent = `${title.value || f.name} uploaded.`;
+          swf.value = ''; title.value = '';
+          loadList();
+        } catch (e) { status.textContent = e.message; }
+      } })),
+    status, list);
+  loadList();
+
+  const rated = (p.ratings || []).slice(0, 50);
+  box.append(h('h2', { text: 'Your ratings' }), rated.length
+    ? h('ul', { class: 'uploads' }, rated.map((r) => h('li', {}, h('span', { text: r.title || r.key }),
+      h('span', { class: 'stars', 'aria-label': `${r.stars} of 5 stars`, text: ` ${'★'.repeat(r.stars)}${'☆'.repeat(5 - r.stars)}` }))))
+    : h('p', { class: 'muted', text: 'Rate games in the app (the stars under Play) and they show up here.' }));
 }
 
 /* ------------------------------------------------------------ setup */

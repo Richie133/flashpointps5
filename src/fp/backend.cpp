@@ -267,7 +267,13 @@ void Backend::search(const SearchQuery &query, std::function<void(SearchResult)>
         target += "&ps5=true";
     if (!query.platform.empty())
         target += "&platform=" + url_encode(query.platform);
-    if (query.played)
+    if (!query.tag.empty())
+        target += "&tags=" + url_encode(query.tag);
+    if (!query.source.empty())
+        target += "&source=" + url_encode(query.source);
+    if (query.most_played)
+        target += "&played=true&sort=playCounter&dir=desc";
+    else if (query.played)
         target += "&played=true&sort=lastPlayed&dir=desc";
     else
         target += "&sort=" + url_encode(query.sort) + (query.desc ? "&dir=desc" : "&dir=asc");
@@ -542,6 +548,83 @@ void Backend::log(std::function<void(std::string)> done)
         if (!get_bytes("/api/log", &text, 3000))
             text = "The Flashpoint service didn't answer.";
         post([done, text] { done(text); });
+    });
+}
+
+namespace
+{
+std::string json_quote(const std::string &s)
+{
+    std::string out = "\"";
+    for (unsigned char c : s)
+    {
+        if (c == '"' || c == '\\')
+            out += '\\', out += static_cast<char>(c);
+        else if (c < 0x20)
+        {
+            char b[8];
+            std::snprintf(b, sizeof b, "\\u%04x", c);
+            out += b;
+        }
+        else
+            out += static_cast<char>(c);
+    }
+    return out + "\"";
+}
+} // namespace
+
+void Backend::profile(std::function<void(Profile)> done)
+{
+    worker_.queue([this, done = std::move(done)] {
+        Profile p;
+        JsonValue root;
+        if (fetch_json("GET", "/api/profile", &root, nullptr, 6000) && root["profile"].is_object())
+        {
+            const JsonValue &pr = root["profile"];
+            p.ok = true;
+            p.name = str(pr, "name");
+            p.bio = str(pr, "bio");
+            const JsonValue &layout = pr["layout"];
+            p.style = static_cast<int>(num(layout, "style"));
+            p.color = static_cast<int>(num(layout, "color"));
+            p.modules = str(layout, "modules");
+            p.avatar = flag(root["avatar"], "present");
+            p.avatar_version = num(root["avatar"], "version");
+            p.uploads = static_cast<int>(num(root, "uploads"));
+            for (const JsonValue &r : root["ratings"].items())
+                p.ratings.push_back({str(r, "key"), str(r, "title"), str(r, "source"), static_cast<int>(num(r, "stars"))});
+        }
+        post([done, p] { done(p); });
+    });
+}
+
+void Backend::save_profile(const Profile &p, std::function<void(bool)> done)
+{
+    const std::string body = "{\"name\":" + json_quote(p.name) + ",\"bio\":" + json_quote(p.bio) +
+                             ",\"layout\":{\"style\":" + std::to_string(p.style) +
+                             ",\"color\":" + std::to_string(p.color) + ",\"modules\":" + json_quote(p.modules) + "}}";
+    worker_.queue([this, body, done = std::move(done)] {
+        auto transport = make_loopback_transport(port_);
+        Request request;
+        request.method = "POST";
+        request.target = "/api/profile";
+        request.headers.push_back({"Content-Type", "application/json"});
+        request.body = body;
+        request.timeout_ms = 6000;
+        const bool ok = transport->send(request).status == 200;
+        post([done, ok] { done(ok); });
+    });
+}
+
+void Backend::rate(const std::string &key, const std::string &title, const std::string &source, int stars,
+                   std::function<void(bool)> done)
+{
+    const std::string target = "/api/rate?key=" + url_encode(key) + "&title=" + url_encode(title) +
+                               "&source=" + url_encode(source) + "&stars=" + std::to_string(stars);
+    worker_.queue([this, target, done = std::move(done)] {
+        JsonValue root;
+        const bool ok = fetch_json("POST", target, &root, nullptr, 6000) && flag(root, "ok");
+        post([done, ok] { done(ok); });
     });
 }
 

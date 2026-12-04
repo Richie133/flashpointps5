@@ -59,11 +59,40 @@ int net_download_ref(const char *url, const char *dest, const char *referer, net
   else if (!strcmp(url, "https://flashmuseum.s3.amazonaws.com/f79b2ae8-1125-43fc-738c-d72e98055de0.swf") &&
            referer && !strcmp(referer, "https://player.flashmuseum.net/"))
     body = "FWS\x0a....";
+  /* ArcadePrehacks: a list, a Flash game page and an HTML5 one */
+  else if (!strcmp(url, "https://www.arcadeprehacks.com/category/Action.html"))
+    body = "<a href=\"https://www.arcadeprehacks.com/game/1464/Stick-Wars-1.3.html\"><img src=\"/img/stickwar.png\" "
+           "alt=\"Stick War 1.3\"></a><a href=\"https://www.arcadeprehacks.com/game/1464/Stick-Wars-1.3.html\">Stick War "
+           "1.3</a><a href=\"/game/35887/luola.html\"><img src=\"/img/1685478603.png\" alt=\"Luola\"></a>"
+           "<a href=\"https://www.arcadeprehacks.com/category/Action/2.html\">2</a>";
+  else if (!strcmp(url, "https://www.arcadeprehacks.com/game/1464/Stick-Wars-1.3.html"))
+    body = "<embed src=\"https://www.arcadeprehacks.com/swf/stickwar.swf\">";
+  else if (!strcmp(url, "https://www.arcadeprehacks.com/swf/stickwar.swf")) body = "FWS\x08....";
+  else if (!strcmp(url, "https://www.arcadeprehacks.com/game/35887/luola.html"))
+    body = "<iframe src=\"https://www.arcadeprehacks.com/html5game/1685478603/index.htm\"></iframe>";
+  else if (!strcmp(url, "https://www.arcadeprehacks.com/html5game/1685478603/index.htm")) body = "<canvas></canvas>";
+  /* Internet Archive: search and metadata APIs */
+  else if (strstr(url, "https://archive.org/advancedsearch.php?q=collection%3Asoftwarelibrary_flash&") == url)
+    body = "{\"response\":{\"numFound\":40,\"docs\":[{\"identifier\":\"flash_badger\",\"title\":\"Badger "
+           "Badger\"},{\"identifier\":\"flash_loituma\",\"title\":[\"Loituma\"]}]}}";
+  else if (!strcmp(url, "https://archive.org/metadata/flash_badger"))
+    body = "{\"metadata\":{\"emulator_start\":\"badgers.swf\"},\"files\":[{\"name\":\"other.swf\",\"size\":\"999\"},"
+           "{\"name\":\"badgers.swf\",\"size\":\"10\"},{\"name\":\"__ia_thumb.jpg\"}]}";
+  else if (!strcmp(url, "https://archive.org/download/flash_badger/badgers.swf")) body = "CWS\x0a....";
   if (offline && strstr(url, "/content/")) body = NULL;
   if (!body) { snprintf(err, errlen, "404 %s", url); return -1; }
   mkdirs_for_file(dest);
   return write_text_file(dest, body);
 }
+/* the library has one Flashpoint entry */
+int lib_launch_info(const char *game_id, const char *add_app_id, launch_info_t *out) {
+  (void)add_app_id;
+  if (strcmp(game_id, "82236fc0-a39a-4515-91b3-f154efffa898")) return -1;
+  memset(out, 0, sizeof *out);
+  str_lcpy(out->game_id, game_id, sizeof out->game_id);
+  return 0;
+}
+
 int launch_swf(const char *key, const char *title, const char *swf, const char *source_url,
                char *msg, size_t mlen) {
   (void)key; (void)source_url;
@@ -176,6 +205,74 @@ int main(void) {
     assert(!r[0]);
     referer_for(NULL, "https://a.net/z.swf", r, sizeof r);
     assert(!r[0]);
+  }
+
+  /* ArcadePrehacks: entries, titles and pictures; Flash file; HTML5 -> browser */
+  {
+    char *ap = web_list_json("arcadeprehacks", "Action", "", 1, 0);
+    assert(strstr(ap, "\"title\":\"Stick War 1.3\"") && strstr(ap, "\"title\":\"Luola\""));
+    assert(strstr(ap, "https://www.arcadeprehacks.com/img/stickwar.png") && strstr(ap, "\"more\":true"));
+    free(ap);
+    char d3[1200], e3[256] = "", o3[1024] = "";
+    snprintf(d3, sizeof d3, "%s/aph.swf", g_cfg.cache_path);
+    int b3 = 8;
+    assert(!resolve_swf("https://www.arcadeprehacks.com/game/1464/Stick-Wars-1.3.html", NULL, d3, 0, &b3, e3, sizeof e3));
+    assert(html5_page("https://www.arcadeprehacks.com/game/35887/luola.html", o3, sizeof o3));
+    assert(!strcmp(o3, "https://www.arcadeprehacks.com/html5game/1685478603/index.htm"));
+  }
+  /* Internet Archive: search API list, metadata picks emulator_start */
+  {
+    char *ia = web_list_json("archive", "popular", "", 1, 0);
+    assert(strstr(ia, "\"title\":\"Badger Badger\"") && strstr(ia, "\"title\":\"Loituma\""));
+    assert(strstr(ia, "archive.org/services/img/flash_badger") && strstr(ia, "\"more\":true"));
+    free(ia);
+    char d4[1200], e4[256] = "";
+    snprintf(d4, sizeof d4, "%s/ia.swf", g_cfg.cache_path);
+    assert(!resolve_archive("https://archive.org/details/flash_badger", d4, e4, sizeof e4));
+  }
+  /* Flash Museum's missing S3 file -> the Flashpoint entry with that ID */
+  {
+    char id[64] = "";
+    assert(flashpoint_fallback("HTTP 404 for https://flashmuseum.s3.amazonaws.com/82236fc0-a39a-4515-91b3-f154efffa898.swf",
+                               id, sizeof id));
+    assert(!strcmp(id, "82236fc0-a39a-4515-91b3-f154efffa898"));
+    assert(!flashpoint_fallback("HTTP 404 for https://flashmuseum.s3.amazonaws.com/00000000-0000-0000-0000-000000000000.swf",
+                                id, sizeof id));
+  }
+  /* uploads: stored, listed, searchable, deleted */
+  {
+    str_lcpy(g_cfg.profile_path, "/tmp/fpweb-test/profile", sizeof g_cfg.profile_path);
+    profile_init();
+    char tmp[1100], id[40], e5[256];
+    snprintf(tmp, sizeof tmp, "%s/up.part", g_cfg.cache_path);
+    FILE *f = fopen(tmp, "wb");
+    fwrite("FWS\x06xxxx", 1, 8, f);
+    fclose(f);
+    assert(!upload_add(tmp, "My Cool Game", id, sizeof id, e5, sizeof e5));
+    snprintf(tmp, sizeof tmp, "%s/bad.part", g_cfg.cache_path);
+    f = fopen(tmp, "wb");
+    fwrite("<html>", 1, 6, f);
+    fclose(f);
+    assert(upload_add(tmp, "nope", id + 30, 8, e5, sizeof e5) && strstr(e5, "Flash"));
+    char *up = web_list_json("uploads", "all", "cool", 1, 0);
+    assert(strstr(up, "My Cool Game") && strstr(up, "upload://"));
+    free(up);
+    assert(!rating_set("upload://x", "My Cool Game", "My uploads", 4));
+    char *r = ratings_json();
+    assert(strstr(r, "\"stars\":4"));
+    free(r);
+    assert(!rating_set("upload://x", "", "", 0));
+    r = ratings_json();
+    assert(!strcmp(r, "[]"));
+    free(r);
+    char err[200];
+    assert(!profile_save("{\"name\":\"Tester\",\"bio\":\"hi\",\"layout\":{\"style\":1},\"evil\":1}", err, sizeof err));
+    char *pj = profile_json();
+    assert(strstr(pj, "\"name\":\"Tester\"") && !strstr(pj, "evil") && strstr(pj, "\"uploads\":1"));
+    free(pj);
+    assert(profile_set_avatar("notapicture", 11, err, sizeof err));
+    assert(!profile_set_avatar("GIF89a......", 12, err, sizeof err));
+    assert(!upload_delete(id));
   }
 
   /* PiczoGame has no search page: its list pages are read and matched */

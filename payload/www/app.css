@@ -433,3 +433,17 @@ input::placeholder { color: #8d93a3; }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Me: profile and uploads */
+.me { max-width: 52rem; margin: 0 auto; padding: 1rem; }
+.me-card { display: flex; gap: 1.25rem; align-items: flex-start; flex-wrap: wrap; }
+.me .avatar { width: 8rem; height: 8rem; object-fit: cover; border-radius: 0.5rem; background: var(--panel, #252527); }
+.me-fields { flex: 1; min-width: 16rem; display: grid; gap: 0.6rem; }
+.me-fields label { display: grid; gap: 0.25rem; }
+.me input[type=text], .me textarea { font: inherit; padding: 0.45rem 0.6rem; border-radius: 0.35rem; border: 1px solid #555; background: #1a1a1c; color: inherit; }
+.me-row { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; margin: 0.4rem 0; }
+.me .muted { opacity: 0.7; }
+.uploads { list-style: none; padding: 0; display: grid; gap: 0.35rem; }
+.uploads li { display: flex; gap: 0.6rem; align-items: center; padding: 0.4rem 0.6rem; border: 1px solid #3c3c41; border-radius: 0.35rem; }
+.uploads li > span:first-child { flex: 1; }
+.stars { color: #ffc35a; letter-spacing: 0.1em; }

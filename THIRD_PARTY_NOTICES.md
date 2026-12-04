@@ -54,8 +54,9 @@ The service is built with the [PS5 Payload SDK](https://github.com/ps5-payload-d
 
 ## Web sources
 
-Dagobah, PiczoGame, swfchan and Flash Museum are read from their public pages
-only when you open them in the app, as a browser shows them; nothing from them
+Dagobah, PiczoGame, swfchan, Flash Museum, ArcadePrehacks and the Internet
+Archive (its public search and metadata APIs) are read only when you open them
+in the app, as a browser shows them; nothing from them
 is stored in this repository. Their files belong to their authors.
 
 ## Flashpoint content

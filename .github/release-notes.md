@@ -1,4 +1,19 @@
-Flashpoint PS5 0.0.7 alpha: a native PS5 app (PPSA72386) for the Flashpoint Archive.
+Flashpoint PS5 0.0.8 alpha: a native PS5 app (PPSA72386) for the Flashpoint Archive.
+
+**New in 0.0.8**
+- Genres: the Arcade and Theatre sidebars filter by genre (Action, Puzzle, Tower Defense, Dress-Up, Escape and more; Comedy, Music, Parody, Stick Figure and more for animations).
+- Where from: filters for games first posted on Newgrounds, Kongregate, Armor Games, Miniclip and Albino Blacksheep, using Flashpoint's own copies. A Most played filter too.
+- ArcadePrehacks on the Web page: newest, popular, top rated, featured and eleven genres. Its HTML5 games open in the PS5 browser.
+- The Internet Archive's Flash software library on the Web page: most played, newest, A to Z and its showcase, with search.
+- Ratings: rate any game 0 to 5 stars from the details panel (Square, or tap a star).
+- A Profile tab, laid out like an old video-site channel page: picture (PNG, JPEG or animated GIF), name, about, most played, top rated, recently played, your uploads and stats. Edit profile moves or hides sections and picks a layout (Classic, Banner, Cards) and a colour.
+- Upload your own .swf files and your profile picture from a phone or PC on the same network (the address on the About page, then Me). Uploads show on the Web page under My uploads and play in Ruffle.
+
+**Fixed in 0.0.8**
+- Flash Museum: if a file still won't download after 0.0.7's fix ("HTTP 404 for https://flashmuseum.s3.amazonaws.com/…"), the app plays Flashpoint's copy of the same game when your library has it.
+- Genre and "where from" filters get their own small search index, added once on the first start like 0.0.7's, so they stay quick on the full library.
+
+Profiles, ratings and uploads stay on this PS5 (`/data/fpps5/profile`). Comments, friends and a chat room need a server and are planned for a later version. ArcadePrehacks and the Internet Archive haven't been tried from a PS5 yet; if one fails, a photo of the Logs page helps fix it.
 
 **Fixed in 0.0.7**
 - Arcade and Theatre stopped on "The search didn't finish" with the full library. Every page made the service read the whole library (about 400 MB) twice, and the sidebar's totals read it six times, which took longer than the app waits on a PS5. The service now adds its own search indexes to the library, once, and reads only those: a page reads about 1–20 MB the first time and almost nothing after that, since the list of matches is kept and the next pages come from it. The first start after updating spends a moment adding the indexes (the Logs page says "search indexes ready"); searches are slow until then.

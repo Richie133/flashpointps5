@@ -49,6 +49,9 @@ struct SearchQuery
     std::string sort = "title"; // title, dateAdded, developer, releaseDate, lastPlayed, random
     bool desc = false;
     bool show_extreme = false;
+    bool most_played = false; // played entries, most plays first
+    std::string tag;          // a genre ("Action"): entries tagged with it
+    std::string source;       // where entries came from ("newgrounds")
     int offset = 0;
     int limit = 21;
     std::uint64_t seed = 0; // sort "random": the same seed gives the same order on every page
@@ -135,6 +138,27 @@ struct ServiceInfo
     long long game_count = 0;
     bool ruffle_direct = false;
     int ui_port = kServicePort;
+};
+
+// The player's profile, kept by the service on this PS5.
+struct Rating
+{
+    std::string key; // Flashpoint ID or web page address
+    std::string title, source;
+    int stars = 0;
+};
+
+struct Profile
+{
+    bool ok = false;
+    std::string name = "Player", bio;
+    int style = 0; // layout: 0 classic, 1 banner, 2 cards
+    int color = 0; // index into the app's profile colours
+    std::string modules; // order, comma-separated; "-name" is hidden
+    bool avatar = false;
+    double avatar_version = 0;
+    std::vector<Rating> ratings;
+    int uploads = 0;
 };
 
 struct Stats
@@ -228,6 +252,11 @@ class Backend
     void web_play(const std::string &url, const std::string &title, const std::string &source,
                   std::function<void(PlayReply)> done);
     void log(std::function<void(std::string)> done);
+    void profile(std::function<void(Profile)> done);
+    // Saves name, bio and layout (the rest is the service's own).
+    void save_profile(const Profile &p, std::function<void(bool)> done);
+    void rate(const std::string &key, const std::string &title, const std::string &source, int stars,
+              std::function<void(bool)> done);
     // Raw GET for images (worker of the caller's choice runs it).
     bool get_bytes(const std::string &target, std::string *body, int timeout_ms = 8000) const;
 

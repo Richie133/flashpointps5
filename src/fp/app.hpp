@@ -19,6 +19,7 @@
 #include <array>
 #include <ctime>
 #include <memory>
+#include <unordered_map>
 #include <map>
 #include <set>
 #include <string>
@@ -54,6 +55,7 @@ class App
         kArcade,
         kTheatre,
         kWeb,
+        kProfile,
         kLogs,
         kConfig,
         kAbout,
@@ -77,7 +79,9 @@ class App
     {
         std::string label;
         std::string platform; // platform filter rows
-        int kind = 0;         // 0 all, 1 PS5, 2 played, 3 downloaded, 4 platform, 5 heading, 6 web list, 7 SWF link
+        // 0 all, 1 PS5, 2 played, 3 downloaded, 4 platform, 5 heading, 6 web list, 7 SWF link,
+        // 8 genre (platform = tag), 9 where from (platform = source), 10 most played
+        int kind = 0;
         long long count = -1;
         std::string source, list; // web rows
     };
@@ -86,7 +90,8 @@ class App
     {
         std::string library;
         int filter = 1;
-        std::string platform; // the platform row's name (rows move when counts change)
+        std::string platform; // the platform, genre or source row's value (rows move when counts change)
+        int kind = 1;         // the chosen row's kind (SideRow::kind)
         long long total = -1;
         std::map<int, std::vector<Game>> pages;
         std::set<int> loading;
@@ -132,6 +137,7 @@ class App
         bool status_error = false;
         double progress = -1.0;
         float poll = 0.0f;
+        std::string fallback_id; // a web entry playing Flashpoint's copy instead
     };
 
     struct Tile
@@ -164,6 +170,7 @@ class App
     const std::vector<std::pair<std::string, long long>> &platforms_for(const Browse &b) const;
     int sidebar_focus() const;
     void set_sidebar_focus(int row);
+    int find_filter_row(const Browse &b) const; // where the chosen row sits now
     Browse *browse();
     const Browse *browse() const;
     SearchQuery query_for(const Browse &b) const;
@@ -229,6 +236,35 @@ class App
     void draw_logs(gfx::DrawList &list) const;
     void draw_config(gfx::DrawList &list) const;
     void draw_about(gfx::DrawList &list) const;
+
+    // ---- the player's profile (kept on this PS5 by the service)
+    struct ProfileEntry
+    {
+        std::string title, sub, image; // image: a library logo or web thumbnail
+    };
+    Profile profile_;
+    bool profile_loading_ = false, profile_loaded_ = false;
+    std::vector<ProfileEntry> most_played_, profile_recent_, uploads_list_;
+    long long played_total_ = 0;
+    std::unordered_map<std::string, int> ratings_; // key -> stars
+    bool profile_edit_ = false;
+    int profile_focus_ = 0; // edit rows
+    float profile_scroll_ = 0.0f, profile_scroll_to_ = 0.0f;
+    void load_profile();
+    void keyboard_result(int purpose, const std::string &text); // 1 search, 2 .swf link, 3 name, 4 about
+    void save_profile();
+    void rate_detail(int stars); // 0 clears
+    int detail_stars() const;
+    std::string detail_key() const;
+    std::vector<std::string> profile_modules() const; // in order, with "-" for hidden
+    int profile_edit_rows() const;
+    void nav_profile(const InputFrame &input);
+    void profile_activate(int row, int delta);
+    gfx::Rect profile_edit_rect(int row) const;
+    gfx::Rect profile_button_rect() const;
+    gfx::Rect stars_rect() const;
+    void draw_profile(gfx::DrawList &list) const;
+    void draw_stars(gfx::DrawList &list, float x, float cy, float size, int stars, gfx::Color on) const;
     void draw_link_state(gfx::DrawList &list) const;
     void draw_popup(gfx::DrawList &list) const;
     void draw_toast(gfx::DrawList &list) const;

@@ -187,9 +187,10 @@ static void build_exprs(void) {
 
 /* ------------------------------------------------------------ indexes */
 
-enum { IX_TITLE = 1, IX_ADDED = 2, IX_TEXT = 4, IX_PLAYED = 8, IX_INSTALLED = 16, IX_ALL = 31 };
-static const char *const k_ix_names[] = {"fpps5_title", "fpps5_added", "fpps5_text", "fpps5_played",
-                                         "fpps5_installed"};
+enum { IX_TITLE = 1, IX_ADDED = 2, IX_TEXT = 4, IX_PLAYED = 8, IX_INSTALLED = 16, IX_FACETS = 32, IX_LAST = 32 };
+#define IX_COUNT 6
+static const char *const k_ix_names[IX_COUNT] = {"fpps5_title", "fpps5_added",     "fpps5_text",
+                                                 "fpps5_played", "fpps5_installed", "fpps5_facets"};
 static int g_ix; /* the fpps5_* indexes the open database has */
 
 typedef struct {
@@ -199,7 +200,7 @@ typedef struct {
 } ixcols_t;
 
 static const char *ix_name(int ix) {
-  for (int i = 0; i < 5; i++) {
+  for (int i = 0; i < IX_COUNT; i++) {
     if (ix == 1 << i) return k_ix_names[i];
   }
   return NULL;
@@ -256,6 +257,14 @@ static void ix_columns(sqlite3 *db, int ix, ixcols_t *c) {
     if (extreme) ADD("extreme");
     c->where = "activeDataOnDisk = 1";
     break;
+  case IX_FACETS: /* the genre and "where from" filters (tags, source) */
+    if (!has_column_in(db, "game", "tagsStr") || !has_column_in(db, "game", "source")) return;
+    ADD("library");
+    ADD("title COLLATE NOCASE");
+    ADD("tagsStr");
+    ADD("source");
+    FILTERS();
+    break;
   }
 #undef FILTERS
 #undef ADD
@@ -264,7 +273,7 @@ static void ix_columns(sqlite3 *db, int ix, ixcols_t *c) {
 /* Adds the missing fpps5_* indexes; returns the ones that exist after. */
 int lib_create_indexes(sqlite3 *db) {
   int have = 0;
-  for (int ix = 1; ix <= IX_INSTALLED; ix <<= 1) {
+  for (int ix = 1; ix <= IX_LAST; ix <<= 1) {
     const char *name = ix_name(ix);
     if (has_table_in(db, "index", name)) {
       have |= ix;
@@ -311,7 +320,7 @@ static const char *const k_old_indexes[] = {"game_title", "game_library", "game_
 
 static int scan_indexes(sqlite3 *db) {
   int have = 0;
-  for (int ix = 1; ix <= IX_INSTALLED; ix <<= 1) {
+  for (int ix = 1; ix <= IX_LAST; ix <<= 1) {
     if (has_table_in(db, "index", ix_name(ix))) have |= ix;
   }
   return have;
@@ -319,7 +328,7 @@ static int scan_indexes(sqlite3 *db) {
 
 static int indexes_wanted(sqlite3 *db) {
   int want = 0;
-  for (int ix = 1; ix <= IX_INSTALLED; ix <<= 1) {
+  for (int ix = 1; ix <= IX_LAST; ix <<= 1) {
     ixcols_t c;
     ix_columns(db, ix, &c);
     if (c.n) want |= ix;
@@ -345,7 +354,7 @@ static void *index_main(void *arg) {
       }
     }
     int have = lib_create_indexes(db);
-    LOG("library: search indexes ready (%.1f s, %d of 5)", now_seconds() - t0, __builtin_popcount(have));
+    LOG("library: search indexes ready (%.1f s, %d of %d)", now_seconds() - t0, __builtin_popcount(have), IX_COUNT);
   } else {
     LOG("library: can't add search indexes to %s (read-only?); searches stay slow", path);
   }
@@ -582,7 +591,11 @@ static void append_row_value(sb_t *out, sqlite3_stmt *st, int col, int type) {
 }
 
 /* Fields the browse indexes carry, so searching them needs no table reads. */
-static int covered_field(const char *name, int *text) {
+static int covered_field(const char *name, int *text, int *facet) {
+  if (!strcmp(name, "tags") || !strcmp(name, "source")) {
+    *facet = 1;
+    return 1;
+  }
   static const char *const k_text[] = {"title", "alternateTitles", "developer", "publisher", "series", NULL};
   for (int i = 0; k_text[i]; i++) {
     if (!strcmp(name, k_text[i])) {
@@ -684,6 +697,7 @@ char *lib_search_json(const http_req_t *req, long long *total_out) {
   int groups = 0;
   int covered = 1; /* every condition is on a column the browse indexes carry */
   int text = 0;    /* ...and some are typed text (title, developer, ...) */
+  int facet = 0;   /* ...or genre / where-from filters (tags, source) */
   int needs_gd = 0;
   char *val = malloc(4096);
 
@@ -708,7 +722,7 @@ char *lib_search_json(const http_req_t *req, long long *total_out) {
     if (!k_fields[f].searchable) continue;
     if (!http_param(req, k_fields[f].name, val, 4096) || !val[0]) continue;
     const char *name = k_fields[f].name;
-    if (!covered_field(name, &text)) covered = 0;
+    if (!covered_field(name, &text, &facet)) covered = 0;
     needs_gd |= g_needs_gd[f];
     if (groups++) sb_append(&where, op);
     sb_append(&where, "(");
@@ -779,6 +793,7 @@ char *lib_search_json(const http_req_t *req, long long *total_out) {
   else if (!strcmp(sort, "platform")) key = "platform";
   else if (!strcmp(sort, "lastPlayed")) key = g_expr[field_index("lastPlayed")];
   else if (!strcmp(sort, "playtime")) key = g_expr[field_index("playtime")];
+  else if (!strcmp(sort, "playCounter")) key = g_expr[field_index("playCounter")];
   int by_title = !strcmp(key, "g.title COLLATE NOCASE") && !random;
   long limit = http_param_long(req, "limit", 100);
   if (limit <= 0 || limit > 5000) limit = 5000;
@@ -792,8 +807,11 @@ char *lib_search_json(const http_req_t *req, long long *total_out) {
   /* The index that answers this without reading the game table. */
   int ix = 0;
   if (covered && !any && !needs_gd) {
+    /* played and installed are small partial indexes: a tag or source
+     * condition reads just their rows from the table */
     if (played) ix = IX_PLAYED;
     else if (installed) ix = IX_INSTALLED;
+    else if (facet) ix = text ? 0 : IX_FACETS;
     else if (text) ix = IX_TEXT;
     else if (by_title || random) ix = IX_TITLE;
     else if (!strcmp(key, "g.dateAdded")) ix = IX_ADDED;

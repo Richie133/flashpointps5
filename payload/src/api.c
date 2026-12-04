@@ -17,6 +17,7 @@
 #include "launch.h"
 #include "library.h"
 #include "platform.h"
+#include "profile.h"
 #include "sync.h"
 #include "web.h"
 #include "util.h"
@@ -177,6 +178,85 @@ static void api_web(http_req_t *req, const char *what) {
   }
 }
 
+/* The player's profile: details, picture, ratings and uploads (kept on this PS5). */
+static void api_profile(http_req_t *req, const char *what) {
+  char err[256] = "";
+  const int post = !strcmp(req->method, "POST");
+  if (!strcmp(what, "")) {
+    if (post && profile_save(req->body, err, sizeof err)) {
+      sb_t sb;
+      sb_init(&sb);
+      sb_append(&sb, "{\"ok\":false,\"error\":");
+      sb_json_str(&sb, err);
+      sb_append(&sb, "}");
+      respond_owned(req, 400, sb_steal(&sb));
+      return;
+    }
+    respond_owned(req, 200, profile_json());
+  } else if (!strcmp(what, "avatar")) {
+    char path[FP_PATH_MAX];
+    if (post && http_param_bool(req, "clear", 0)) {
+      profile_clear_avatar();
+      http_respond_json(req, 200, "{\"ok\":true}");
+    } else if (post) {
+      if (!req->body || profile_set_avatar(req->body, req->body_len, err, sizeof err)) {
+        sb_t sb;
+        sb_init(&sb);
+        sb_append(&sb, "{\"ok\":false,\"error\":");
+        sb_json_str(&sb, err[0] ? err : "No picture was sent.");
+        sb_append(&sb, "}");
+        respond_owned(req, 400, sb_steal(&sb));
+      } else {
+        http_respond_json(req, 200, "{\"ok\":true}");
+      }
+    } else if (profile_avatar_path(path, sizeof path) ||
+               http_respond_file(req, path, NULL, "Cache-Control: no-cache\r\n")) {
+      http_respond_text(req, 404, "no picture\n");
+    }
+  } else {
+    http_respond_json(req, 404, "{\"error\":\"unknown endpoint\"}");
+  }
+}
+
+static void api_rate(http_req_t *req) {
+  char key[2048] = "", title[256] = "", source[128] = "";
+  http_param(req, "key", key, sizeof key);
+  http_param(req, "title", title, sizeof title);
+  http_param(req, "source", source, sizeof source);
+  int rc = rating_set(key, title, source, (int)http_param_long(req, "stars", -1));
+  http_respond_json(req, rc ? 400 : 200, rc ? "{\"ok\":false}" : "{\"ok\":true}");
+}
+
+static void api_uploads(http_req_t *req, const char *what) {
+  char err[256] = "", id[40] = "", title[256] = "";
+  if (!strcmp(what, "") && !strcmp(req->method, "POST")) {
+    http_param(req, "title", title, sizeof title);
+    if (!req->body_file[0] || upload_add(req->body_file, title, id, sizeof id, err, sizeof err)) {
+      sb_t sb;
+      sb_init(&sb);
+      sb_append(&sb, "{\"ok\":false,\"error\":");
+      sb_json_str(&sb, err[0] ? err : "Nothing was uploaded.");
+      sb_append(&sb, "}");
+      respond_owned(req, 400, sb_steal(&sb));
+      return;
+    }
+    sb_t sb;
+    sb_init(&sb);
+    sb_append(&sb, "{\"ok\":true,\"id\":");
+    sb_json_str(&sb, id);
+    sb_append(&sb, "}");
+    respond_owned(req, 200, sb_steal(&sb));
+  } else if (!strcmp(what, "")) {
+    respond_owned(req, 200, uploads_json());
+  } else if (!strcmp(what, "delete")) {
+    http_param(req, "id", id, sizeof id);
+    int rc = upload_delete(id);
+    http_respond_json(req, rc ? 404 : 200, rc ? "{\"ok\":false}" : "{\"ok\":true}");
+  } else {
+    http_respond_json(req, 404, "{\"error\":\"unknown endpoint\"}");
+  }
+}
+
 /* The end of the service's log, for the app's Logs page. */
 static void api_log(http_req_t *req) {
   size_t len = 0;
@@ -245,6 +325,12 @@ void api_handle(http_req_t *req, void *ctx) {
     else if (!strcmp(p, "sync")) api_sync(req);
     else if (!strcmp(p, "log")) api_log(req);
     else if (!strncmp(p, "web/", 4)) api_web(req, p + 4);
+    else if (!strcmp(p, "profile")) api_profile(req, "");
+    else if (!strncmp(p, "profile/", 8)) api_profile(req, p + 8);
+    else if (!strcmp(p, "rate")) api_rate(req);
+    else if (!strcmp(p, "ratings")) respond_owned(req, 200, ratings_json());
+    else if (!strcmp(p, "uploads")) api_uploads(req, "");
+    else if (!strncmp(p, "uploads/", 8)) api_uploads(req, p + 8);
     else if (!strcmp(p, "cancel")) {
       char id[80];
       if (!get_id(req, id, sizeof id))

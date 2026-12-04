@@ -100,7 +100,7 @@ constexpr float kSideW = 360.0f, kDetailW = 480.0f;
 constexpr int kPageSize = 60;
 constexpr float kGap = 14.0f;
 
-const char *const kTabNames[] = {"Home", "Arcade", "Theatre", "Web", "Logs", "Config", "About"};
+const char *const kTabNames[] = {"Home", "Arcade", "Theatre", "Web", "Profile", "Logs", "Config", "About"};
 
 struct SortOption
 {
@@ -267,6 +267,7 @@ App::App(const Fonts &fonts, Backend &backend, Images &images, std::string setti
     browse_[0].library = "arcade";
     browse_[1].library = "theatre";
     browse_[0].filter = browse_[1].filter = settings_.ps5_only ? 1 : 0;
+    browse_[0].kind = browse_[1].kind = settings_.ps5_only ? 1 : 0;
     audio::set_volume(settings_.music, settings_.sounds);
     intro_ = settings_.intro;
     region_ = kPage;
@@ -500,6 +501,7 @@ std::vector<App::SideRow> App::sidebar_rows() const
         rows.push_back({"Plays on PS5", "", 1});
         rows.push_back({"Recently played", "", 2});
         rows.push_back({"Downloaded", "", 3});
+        rows.push_back({"Most played", "", 10});
         rows.push_back({"Platforms", "", 5});
         int shown = 0;
         bool chosen = b->platform.empty();
@@ -510,8 +512,28 @@ std::vector<App::SideRow> App::sidebar_rows() const
             rows.push_back({name, name, 4, count});
             chosen |= name == b->platform;
         }
-        if (!chosen) // keep the chosen one listed even after it drops out of the top
+        if (!chosen && b->kind == 4) // keep the chosen one listed even after it drops out of the top
             rows.push_back({b->platform, b->platform, 4, -1});
+        // genres are Flashpoint tags
+        static const char *const kGames[] = {"Action", "Adventure", "Arcade", "Puzzle", "Platform", "Shooter",
+                                             "Strategy", "Tower Defense", "Sports", "Racing", "Simulation",
+                                             "RPG", "Fighting", "Rhythm", "Dress-Up", "Point & Click", "Escape"};
+        static const char *const kAnims[] = {"Comedy", "Music", "Parody", "Action", "Drama", "Horror",
+                                             "Romance", "Fantasy", "Sci-Fi", "Anime", "Stick Figure", "Loop"};
+        rows.push_back({"Genres", "", 5});
+        if (arcade)
+            for (const char *g : kGames)
+                rows.push_back({g, g, 8});
+        else
+            for (const char *g : kAnims)
+                rows.push_back({g, g, 8});
+        // Flashpoint's own copies of what was on other sites (its Source field)
+        rows.push_back({"Where from", "", 5});
+        rows.push_back({"Newgrounds", "newgrounds", 9});
+        rows.push_back({"Kongregate", "kongregate", 9});
+        rows.push_back({"Armor Games", "armorgames", 9});
+        rows.push_back({"Miniclip", "miniclip", 9});
+        rows.push_back({"Albino Blacksheep", "albinoblacksheep", 9});
     }
     else if (tab_ == kWeb)
     {
@@ -543,9 +565,11 @@ void App::set_sidebar_focus(int row)
     if (Browse *b = browse())
     {
         const auto rows = sidebar_rows();
-        const bool platform = row >= 0 && row < static_cast<int>(rows.size()) &&
-                              rows[static_cast<std::size_t>(row)].kind == 4;
-        b->platform = platform ? rows[static_cast<std::size_t>(row)].platform : std::string();
+        if (row < 0 || row >= static_cast<int>(rows.size()))
+            return;
+        const SideRow &r = rows[static_cast<std::size_t>(row)];
+        b->kind = r.kind;
+        b->platform = r.platform;
         b->filter = row;
     }
     else if (tab_ == kWeb)
@@ -571,16 +595,37 @@ SearchQuery App::query_for(const Browse &b) const
     q.show_extreme = settings_.show_extreme;
     q.ps5_only = false;
     q.limit = kPageSize;
-    // rows as sidebar_rows() lays them out for a library
-    if (b.filter == 1)
-        q.ps5_only = true;
-    else if (b.filter == 2)
-        q.played = true;
-    else if (b.filter == 3)
-        q.installed = true;
-    else if (b.filter >= 5)
-        q.platform = b.platform;
+    switch (b.kind)
+    {
+    case 1: q.ps5_only = true; break;
+    case 2: q.played = true; break;
+    case 3: q.installed = true; break;
+    case 4: q.platform = b.platform; break;
+    case 8: q.tag = b.platform; break;
+    case 9: q.source = b.platform; break;
+    case 10: q.most_played = true; break;
+    default: break;
+    }
     return q;
+}
+
+int App::find_filter_row(const Browse &b) const
+{
+    const Browse *cur = browse();
+    // sidebar_rows() lays out the open tab's library; this one may be the other
+    App &self = const_cast<App &>(*this);
+    const int was = self.tab_;
+    self.tab_ = &b == &browse_[0] ? kArcade : kTheatre;
+    const auto rows = sidebar_rows();
+    self.tab_ = was;
+    (void)cur;
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i)
+    {
+        const SideRow &r = rows[static_cast<std::size_t>(i)];
+        if (r.kind == b.kind && (r.kind < 4 || r.kind == 10 || r.platform == b.platform))
+            return i;
+    }
+    return b.filter;
 }
 
 void App::reload_browse(Browse &b)
@@ -866,20 +911,9 @@ void App::refresh_stats()
         if (!s.ok)
             return;
         stats_ = std::move(s);
-        // a platform filter follows its platform to its new row
+        // a chosen row follows its platform or genre to its new place
         for (Browse &b : browse_)
-        {
-            if (b.platform.empty())
-                continue;
-            int row = 5;
-            for (const auto &[name, count] : platforms_for(b))
-            {
-                if (row - 5 >= 12 || name == b.platform)
-                    break;
-                ++row;
-            }
-            b.filter = row;
-        }
+            b.filter = find_filter_row(b);
     });
     SearchQuery q;
     q.played = true;
@@ -997,10 +1031,7 @@ void App::update(const InputFrame &raw, const PadSample &pad, const hid::Frame &
         {
             const int purpose = keyboard_;
             keyboard_ = 0;
-            if (purpose == 1)
-                apply_search(text);
-            else
-                start_swf_link(text);
+            keyboard_result(purpose, text);
             break;
         }
         case services::KeyboardState::open:
@@ -1060,7 +1091,9 @@ void App::update(const InputFrame &raw, const PadSample &pad, const hid::Frame &
         {
             detail_.poll = -10000.0f;
             const std::uint64_t token = detail_.token;
-            if (detail_.web)
+            if (detail_.web && !detail_.fallback_id.empty())
+                backend_.play(detail_.fallback_id, "", [this, token](PlayReply r) { handle_play(r, token); });
+            else if (detail_.web)
                 backend_.web_play(detail_.item.swf.empty() ? detail_.item.page : detail_.item.swf, detail_.item.title,
                                   detail_.web_source, [this, token](PlayReply r) { handle_play(r, token); });
             else
@@ -1068,6 +1101,9 @@ void App::update(const InputFrame &raw, const PadSample &pad, const hid::Frame &
         }
     }
 
+    if (!profile_loaded_ && !profile_loading_ && backend_.link() == Link::ready)
+        load_profile(); // ratings for the details panel
+    profile_scroll_ += (profile_scroll_to_ - profile_scroll_) * std::min(1.0f, dt * 14.0f);
     update_main(input, dt);
 }
 
@@ -1463,6 +1499,13 @@ void App::click(float x, float y, bool twice)
                 play();
                 return;
             }
+            if (!detail_key().empty() && inside(stars_rect(), x, y))
+            {
+                // the star clicked; the same one again clears the rating
+                const int star = std::clamp(static_cast<int>((x - stars_rect().x) / 40.0f) + 1, 1, 5);
+                rate_detail(star == detail_stars() ? 0 : star);
+                return;
+            }
             for (int i = 0; i < static_cast<int>(detail_.d.add_apps.size()) && i < 4; ++i)
             {
                 if (!detail_.web && inside(add_app_rect(i), x, y))
@@ -1483,6 +1526,26 @@ void App::click(float x, float y, bool twice)
             {
                 home_focus_ = i;
                 home_activate(i);
+                return;
+            }
+        }
+    }
+    else if (tab_ == kProfile)
+    {
+        if (inside(profile_button_rect(), x, y))
+        {
+            profile_edit_ = !profile_edit_;
+            profile_focus_ = 0;
+            sound(static_cast<int>(audio::Sfx::select));
+            return;
+        }
+        for (int r = 0; profile_edit_ && r < profile_edit_rows(); ++r)
+        {
+            const Rect row = profile_edit_rect(r);
+            if (inside(row, x, y))
+            {
+                profile_focus_ = r;
+                profile_activate(r, x < row.x + row.w / 2 ? -1 : 1);
                 return;
             }
         }
@@ -1531,6 +1594,12 @@ void App::switch_tab(int tab)
         apply_search(search_);
     tab_search_[static_cast<std::size_t>(tab_)] = search_;
     side_scroll_ = side_scroll_to_ = 0.0f;
+    if (tab == kProfile)
+    {
+        profile_edit_ = false;
+        profile_scroll_ = profile_scroll_to_ = 0.0f;
+        load_profile();
+    }
     tab_ = tab;
     search_ = tab_search_[static_cast<std::size_t>(tab_)];
     images_.cancel_pending(); // the new page's pictures first, not the old page's queue
@@ -1605,8 +1674,14 @@ void App::activate_sidebar(int row)
 void App::open_keyboard(int purpose)
 {
     sound(static_cast<int>(audio::Sfx::open));
-    const std::string title = purpose == 1 ? "Search" : "Address of a .swf file (or a page with one)";
-    const std::string text = purpose == 1 ? search_ : "https://";
+    const std::string title = purpose == 1   ? "Search"
+                              : purpose == 3 ? "Your name"
+                              : purpose == 4 ? "About you"
+                                             : "Address of a .swf file (or a page with one)";
+    const std::string text = purpose == 1   ? search_
+                             : purpose == 3 ? profile_.name
+                             : purpose == 4 ? profile_.bio
+                                            : "https://";
     if (services::keyboard_open(title, text))
         keyboard_ = purpose;
     else
@@ -1640,12 +1715,21 @@ void App::close_osk(bool accept)
 {
     osk_.open = false;
     sound(static_cast<int>(accept ? audio::Sfx::select : audio::Sfx::back));
-    if (!accept)
-        return;
-    if (osk_.purpose == 1)
-        apply_search(osk_.text);
-    else
-        start_swf_link(osk_.text);
+    if (accept)
+        keyboard_result(osk_.purpose, osk_.text);
+}
+
+void App::keyboard_result(int purpose, const std::string &text)
+{
+    if (purpose == 1)
+        apply_search(text);
+    else if (purpose == 2)
+        start_swf_link(text);
+    else if (purpose == 3 || purpose == 4)
+    {
+        (purpose == 3 ? profile_.name : profile_.bio) = purpose == 3 && text.empty() ? "Player" : text;
+        save_profile();
+    }
 }
 
 Rect App::osk_panel() const { return {400.0f, 250.0f, 1120.0f, 620.0f}; }
@@ -1855,6 +1939,7 @@ void App::play()
                 : detail_.d.add_apps[static_cast<std::size_t>(detail_.focus - 1)].id;
     }
     sound(static_cast<int>(audio::Sfx::play));
+    detail_.fallback_id.clear();
     detail_.playing = true;
     detail_.status = detail_.web ? "Finding the Flash file..." : "Getting the game ready...";
     detail_.status_error = false;
@@ -1892,9 +1977,27 @@ void App::handle_play(const PlayReply &reply, std::uint64_t token)
         detail_.poll = 0.8f;
         return;
     }
+    if (reply.status == "flashpoint" && detail_.web && detail_.fallback_id.empty())
+    {
+        // Flash Museum's file is gone, but Flashpoint has the same entry
+        detail_.fallback_id = reply.message;
+        detail_.status = "That site's copy is missing; getting Flashpoint's...";
+        detail_.poll = 0.0f;
+        return;
+    }
     detail_.playing = false;
     detail_.progress = -1.0;
     detail_.status_error = false;
+    if (reply.status == "browser")
+    {
+        detail_.status = "This one is HTML5: opening it in the PS5 browser...";
+        if (!services::open_browser(reply.message))
+        {
+            detail_.status = "The browser didn't open.";
+            detail_.status_error = true;
+        }
+        return;
+    }
     if (reply.status == "open")
     {
         detail_.status = "Opening the game in the PS5 browser...";
@@ -1942,6 +2045,11 @@ void App::update_main(const InputFrame &input, float dt)
             move_focus(kSearch);
         else
             open_keyboard(1);
+        return;
+    }
+    if (region_ == kDetail && input.is_pressed(Action::west) && !detail_key().empty())
+    {
+        rate_detail((detail_stars() + 1) % 6); // Square: one more star, round to none
         return;
     }
     if (browse() && input.is_pressed(Action::west))
@@ -2158,6 +2266,11 @@ void App::nav_detail(const InputFrame &input)
 
 void App::nav_page(const InputFrame &input)
 {
+    if (tab_ == kProfile)
+    {
+        nav_profile(input);
+        return;
+    }
     if (tab_ == kHome)
     {
         const int n = home_item_count();
@@ -2381,6 +2494,8 @@ void App::draw(gfx::DrawList &list) const
         draw_logs(list);
     else if (tab_ == kConfig)
         draw_config(list);
+    else if (tab_ == kProfile)
+        draw_profile(list);
     else
         draw_about(list);
     draw_menu(list);
@@ -2697,6 +2812,9 @@ void App::draw_sidebar(gfx::DrawList &list) const
         case 4: draw_badge(list, row.platform, ix + 10, r.cy(), 10); break;
         case 6: draw_icon(list, kIconGlobe, ix, r.cy(), 20, ic); break;
         case 7: draw_icon(list, kIconLink, ix, r.cy(), 20, kAccentHi); break;
+        case 8: draw_icon(list, kIconAll, ix, r.cy(), 20, ic); break;
+        case 9: draw_icon(list, kIconGlobe, ix, r.cy(), 20, ic); break;
+        case 10: draw_icon(list, kIconClock, ix, r.cy(), 20, ic); break;
         default: break;
         }
         const float tx = ix + 34;
@@ -2762,8 +2880,8 @@ void App::draw_grid(gfx::DrawList &list) const
         if (b->total == 0)
         {
             draw_message(list, a, search_.empty() ? "Nothing here yet" : "No matches",
-                         b->filter == 2   ? "Games you play show up here, newest first."
-                         : b->filter == 3 ? "Games download the first time you play them, then show up here."
+                         b->kind == 2 || b->kind == 10 ? "Games you play show up here."
+                         : b->kind == 3 ? "Games download the first time you play them, then show up here."
                          : search_.empty() ? "Try another filter on the left."
                                            : "Try fewer words, or another filter on the left.");
             return;
@@ -2855,7 +2973,7 @@ void App::draw_detail(gfx::DrawList &list) const
     float y = a.y + 46;
     const std::string &title = detail_.web ? detail_.item.title : detail_.d.title;
     y = ui::paragraph(list, fonts_.bold, ui::paragraph_lines(fonts_.bold, title, 30, w, 3), x, y, 30, 36, kText);
-    const float limit = play_button_rect().y - 30;
+    const float limit = stars_rect().y - 16; // the rating sits just above Play
     const auto field = [&](const char *label, const std::string &value, Color color) {
         if (value.empty() || y > limit - 10)
             return;
@@ -2910,6 +3028,15 @@ void App::draw_detail(gfx::DrawList &list) const
                 ui::paragraph(list, fonts_.regular, detail_.d.description, x, y, 18, w, 25, kMuted, std::min(lines, 6));
             }
         }
+    }
+
+    // your rating
+    if (!detail_key().empty())
+    {
+        const Rect sr = stars_rect();
+        draw_stars(list, sr.x, sr.cy(), 40, detail_stars(), kWarn);
+        ui::text(list, fonts_.regular, detail_stars() ? "Your rating" : "Square to rate", sr.x + sr.w + 16,
+                 sr.cy() + 7, 18, kDim);
     }
 
     // play
@@ -2999,12 +3126,17 @@ void App::draw_status(gfx::DrawList &list) const
     {
         hints.push_back({"cross", region_ == kGrid || region_ == kDetail ? "Play" : "Open"});
         hints.push_back({"triangle", "Search"});
-        if (browse())
+        if (region_ == kDetail)
+            hints.push_back({"square", "Rate"});
+        else if (browse())
             hints.push_back({"square", "Sort"});
         hints.push_back({"OPTIONS", ".swf link"});
     }
     else if (tab_ == kConfig)
         hints = {{"cross", "Change"}};
+    else if (tab_ == kProfile)
+        hints = profile_edit_ ? std::vector<std::pair<const char *, std::string>>{{"cross", "Change"}, {"circle", "Done"}}
+                              : std::vector<std::pair<const char *, std::string>>{{"cross", "Edit profile"}};
     else if (tab_ == kLogs)
         hints = {{"triangle", "Refresh"}};
     else if (tab_ == kHome)
@@ -3232,12 +3364,464 @@ void App::draw_config(gfx::DrawList &list) const
     }
 }
 
+// ================================================================= profile
+
+namespace
+{
+const char *const kModuleIds[] = {"about", "most", "top", "recent", "uploads", "stats"};
+const char *const kModuleNames[] = {"About me", "Most played", "Top rated", "Recently played", "My uploads", "Stats"};
+const char *const kStyleNames[] = {"Classic", "Banner", "Cards"};
+struct ProfileColour
+{
+    const char *name;
+    std::uint32_t rgb;
+};
+const ProfileColour kProfileColours[] = {{"Purple", 0x7d2593}, {"Blue", 0x2b63c6}, {"Teal", 0x0f7a70},
+                                         {"Green", 0x2b8a3e}, {"Orange", 0xc85a17}, {"Red", 0xc0261c},
+                                         {"Pink", 0xc2307a}, {"Grey", 0x55585f}};
+constexpr int kProfileColourCount = 8;
+int module_index(const std::string &id)
+{
+    for (int i = 0; i < 6; ++i)
+        if (id == kModuleIds[i])
+            return i;
+    return -1;
+}
+} // namespace
+
+std::vector<std::string> App::profile_modules() const
+{
+    // the saved order, then any module it doesn't name yet
+    std::vector<std::string> out;
+    std::string cur;
+    const auto take = [&] {
+        const std::string id = !cur.empty() && cur[0] == '-' ? cur.substr(1) : cur;
+        bool seen = false;
+        for (const std::string &m : out)
+            seen |= (m[0] == '-' ? m.substr(1) : m) == id;
+        if (module_index(id) >= 0 && !seen)
+            out.push_back(cur);
+        cur.clear();
+    };
+    for (char c : profile_.modules + ",")
+    {
+        if (c == ',')
+            take();
+        else
+            cur += c;
+    }
+    for (const char *id : kModuleIds)
+    {
+        bool seen = false;
+        for (const std::string &m : out)
+            seen |= (m[0] == '-' ? m.substr(1) : m) == id;
+        if (!seen)
+            out.push_back(id);
+    }
+    return out;
+}
+
+void App::load_profile()
+{
+    if (profile_loading_)
+        return;
+    profile_loading_ = true;
+    backend_.profile([this](Profile p) {
+        profile_loading_ = false;
+        if (!p.ok)
+            return;
+        const bool new_picture = !profile_loaded_ || p.avatar_version != profile_.avatar_version;
+        profile_ = p;
+        profile_loaded_ = true;
+        ratings_.clear();
+        for (const Rating &r : p.ratings)
+            ratings_[r.key] = r.stars;
+        if (new_picture)
+            images_.forget("/api/profile/avatar");
+    });
+    // what the modules list
+    SearchQuery q;
+    q.ps5_only = false;
+    q.limit = 8;
+    q.most_played = true;
+    backend_.search(q, [this](SearchResult r) {
+        most_played_.clear();
+        played_total_ = r.ok ? r.total : static_cast<long long>(r.games.size());
+        for (const Game &g : r.games)
+            most_played_.push_back({g.title, g.library == "theatre" ? "Animation" : "Game", logo_rel(g.id)});
+    });
+    q.most_played = false;
+    q.played = true;
+    backend_.search(q, [this](SearchResult r) {
+        profile_recent_.clear();
+        for (const Game &g : r.games)
+            profile_recent_.push_back({g.title, g.developer, logo_rel(g.id)});
+    });
+    backend_.web_list("uploads", "all", "", 1, true, [this](WebPage p) {
+        uploads_list_.clear();
+        for (const WebItem &i : p.items)
+            uploads_list_.push_back({i.title, "Uploaded .swf", ""});
+    });
+}
+
+void App::save_profile()
+{
+    backend_.save_profile(profile_, [this](bool ok) {
+        if (!ok)
+            toast("The profile didn't save.", true);
+    });
+}
+
+std::string App::detail_key() const
+{
+    if (detail_.web)
+        return detail_.item.page;
+    return detail_.id;
+}
+
+int App::detail_stars() const
+{
+    const auto it = ratings_.find(detail_key());
+    return it == ratings_.end() ? 0 : it->second;
+}
+
+void App::rate_detail(int stars)
+{
+    const std::string key = detail_key();
+    if (key.empty())
+        return;
+    const std::string title = detail_.web ? detail_.item.title : detail_.d.title;
+    const std::string source = detail_.web ? detail_.web_source : (tab_ == kTheatre ? "Theatre" : "Arcade");
+    if (stars > 0)
+        ratings_[key] = stars;
+    else
+        ratings_.erase(key);
+    // the profile's Top rated follows without a reload
+    auto &list = profile_.ratings;
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const Rating &r) { return r.key == key; }), list.end());
+    if (stars > 0)
+        list.insert(list.begin(), Rating{key, title, source, stars});
+    sound(static_cast<int>(audio::Sfx::select));
+    backend_.rate(key, title, source, stars, [this](bool ok) {
+        if (!ok)
+            toast("The rating didn't save.", true);
+    });
+}
+
+Rect App::stars_rect() const
+{
+    const Rect p = play_button_rect();
+    return {p.x, p.y - 56.0f, 5 * 40.0f, 40.0f};
+}
+
+void App::draw_stars(gfx::DrawList &list, float x, float cy, float size, int stars, Color on) const
+{
+    for (int i = 0; i < 5; ++i)
+    {
+        // a five-pointed star: ten points around the middle
+        const float cx = x + size * 0.5f + i * size;
+        float pts[20];
+        for (int k = 0; k < 10; ++k)
+        {
+            const float a = -1.5708f + k * 0.6283f;
+            const float rad = (k % 2 == 0 ? 0.46f : 0.2f) * size;
+            pts[k * 2] = cx + std::cos(a) * rad;
+            pts[k * 2 + 1] = cy + std::sin(a) * rad;
+        }
+        list.polygon(pts, 10, i < stars ? on : kLine);
+    }
+}
+
+int App::profile_edit_rows() const { return 5 + static_cast<int>(profile_modules().size()); }
+
+Rect App::profile_button_rect() const { return {kW - 300.0f, kMenuH + 36.0f, 250.0f, 52.0f}; }
+
+Rect App::profile_edit_rect(int row) const
+{
+    return {kW - 640.0f, kMenuH + 110.0f + row * 62.0f - profile_scroll_, 600.0f, 54.0f};
+}
+
+void App::profile_activate(int row, int delta)
+{
+    auto mods = profile_modules();
+    const auto join = [&] {
+        std::string s;
+        for (const std::string &m : mods)
+            s += (s.empty() ? "" : ",") + m;
+        profile_.modules = s;
+    };
+    switch (row)
+    {
+    case 0: open_keyboard(3); return;
+    case 1: open_keyboard(4); return;
+    case 2: load_profile(); toast("Looking for a new picture..."); return;
+    case 3: profile_.style = (profile_.style + (delta < 0 ? 2 : 1)) % 3; break;
+    case 4: profile_.color = (profile_.color + (delta < 0 ? kProfileColourCount - 1 : 1)) % kProfileColourCount; break;
+    default:
+    {
+        const int m = row - 5;
+        if (m < 0 || m >= static_cast<int>(mods.size()))
+            return;
+        if (delta == 0)
+            mods[m] = mods[m][0] == '-' ? mods[m].substr(1) : "-" + mods[m];
+        else
+        {
+            const int to = m + (delta < 0 ? -1 : 1);
+            if (to < 0 || to >= static_cast<int>(mods.size()))
+                return;
+            std::swap(mods[m], mods[to]);
+            profile_focus_ = to + 5;
+        }
+        join();
+    }
+    }
+    sound(static_cast<int>(audio::Sfx::move));
+    save_profile();
+}
+
+void App::nav_profile(const InputFrame &input)
+{
+    if (!profile_edit_)
+    {
+        if (input.nav == Direction::down)
+            profile_scroll_to_ += 160.0f;
+        else if (input.nav == Direction::up)
+        {
+            if (profile_scroll_to_ <= 0.0f)
+                move_focus(kMenu);
+            profile_scroll_to_ = std::max(0.0f, profile_scroll_to_ - 160.0f);
+        }
+        if (input.is_pressed(Action::confirm))
+        {
+            profile_edit_ = true;
+            profile_focus_ = 0;
+            profile_scroll_to_ = 0.0f;
+            sound(static_cast<int>(audio::Sfx::open));
+        }
+        return;
+    }
+    const int n = profile_edit_rows();
+    if (input.nav == Direction::down && profile_focus_ + 1 < n)
+        ++profile_focus_, sound(static_cast<int>(audio::Sfx::move));
+    else if (input.nav == Direction::up && profile_focus_ > 0)
+        --profile_focus_, sound(static_cast<int>(audio::Sfx::move));
+    else if (input.nav == Direction::left || input.nav == Direction::right)
+    {
+        if (profile_focus_ >= 3)
+            profile_activate(profile_focus_, input.nav == Direction::left ? -1 : 1);
+    }
+    if (input.is_pressed(Action::confirm))
+        profile_activate(profile_focus_, 0);
+    else if (input.is_pressed(Action::back))
+    {
+        profile_edit_ = false;
+        sound(static_cast<int>(audio::Sfx::back));
+    }
+    // keep the row in view
+    const float top = 110.0f + profile_focus_ * 62.0f, h = kH - kMenuH - kStatusH - 40.0f;
+    if (top - 20.0f < profile_scroll_to_)
+        profile_scroll_to_ = std::max(0.0f, top - 20.0f);
+    else if (top + 74.0f > profile_scroll_to_ + h)
+        profile_scroll_to_ = top + 74.0f - h;
+}
+
+void App::draw_profile(gfx::DrawList &list) const
+{
+    const Rect a{0, kMenuH, kW, kH - kMenuH - kStatusH};
+    list.rounded_rect(a, 0, kBg);
+    if (!profile_loaded_)
+    {
+        draw_message(list, a, "Your profile", profile_loading_ ? "Loading..." : "The Flashpoint service isn't answering yet.");
+        return;
+    }
+    const Color band = Color::rgb(kProfileColours[std::clamp(profile_.color, 0, kProfileColourCount - 1)].rgb);
+    const int style = std::clamp(profile_.style, 0, 2);
+    list.push_clip(a);
+    const float sy = -profile_scroll_;
+
+    // the header: picture, name and about
+    const float band_h = style == 1 ? 300.0f : 170.0f;
+    const Rect head{40, kMenuH + 24 + sy, kW - 80, band_h};
+    list.gradient_rect(head, 12, band, gfx::mix(Color::rgb(0x000000), band, 0.55f));
+    const float pic = style == 0 ? 0.0f : style == 1 ? 230.0f : 124.0f;
+    const auto picture = [&](const Rect &r) {
+        list.rounded_rect(r, 10, kTileBox);
+        const Texture t = profile_.avatar ? images_.frame("/api/profile/avatar", clock_) : Texture{};
+        if (t.id)
+        {
+            // fill the square, cropping the long side
+            const float tw = static_cast<float>(t.width), th = static_cast<float>(t.height);
+            const float u = tw > th ? (1.0f - th / tw) / 2.0f : 0.0f, v = th > tw ? (1.0f - tw / th) / 2.0f : 0.0f;
+            list.image(t.id, r, {u, v, 1.0f - 2.0f * u, 1.0f - 2.0f * v}, kWhite, 10);
+        }
+        else
+            draw_mark(list, r.x + r.w * 0.22f, r.y + r.h * 0.22f, r.w * 0.56f, kMark);
+    };
+    float body_y;
+    float left_w = 0.0f;
+    if (style == 0)
+    {
+        // classic: a picture column on the left, as on a 2000s channel page
+        left_w = 420.0f;
+        const Rect col{40, head.y + head.h + 24, left_w, 0};
+        picture({col.x, col.y, left_w, left_w});
+        ui::text(list, fonts_.bold, fonts_.bold.font->fit(profile_.name, 40, left_w), col.x, col.y + left_w + 52, 40, kText);
+        ui::paragraph(list, fonts_.regular, profile_.bio.empty() ? "Nothing here yet." : profile_.bio, col.x,
+                      col.y + left_w + 92, 20, left_w, 28, kMuted, 12);
+        ui::text(list, fonts_.bold, "Profile", head.x + 32, head.y + 70, 44, kWhite);
+        ui::text(list, fonts_.regular, std::to_string(ratings_.size()) + " rated, " + std::to_string(profile_.uploads) +
+                     " uploaded", head.x + 34, head.y + 116, 22, kWhite);
+        body_y = head.y + head.h + 24;
+    }
+    else
+    {
+        const Rect pr{head.x + 32, head.y + (band_h - pic) / 2, pic, pic};
+        picture(pr);
+        const float tx = pr.x + pic + 32, tw = head.w - pic - 380;
+        ui::text(list, fonts_.bold, fonts_.bold.font->fit(profile_.name, style == 1 ? 52 : 40, tw), tx,
+                 pr.y + (style == 1 ? 70 : 52), style == 1 ? 52 : 40, kWhite);
+        ui::paragraph(list, fonts_.regular, profile_.bio.empty() ? "Nothing here yet." : profile_.bio, tx,
+                      pr.y + (style == 1 ? 112 : 88), 20, tw, 28, kWhite, style == 1 ? 4 : 1);
+        body_y = head.y + head.h + 24;
+    }
+
+    // the edit button
+    const Rect eb = profile_button_rect();
+    const bool hot = pointer_.visible && inside(eb, pointer_.x, pointer_.y);
+    list.bordered_rect({eb.x, eb.y + sy, eb.w, eb.h}, 8, hot ? kRowHover : kPanel, 1.0f, kLine);
+    ui::text(list, fonts_.bold, profile_edit_ ? "Done" : "Edit profile", eb.cx(), eb.cy() + sy + 8, 22, kText, Align::center);
+
+    // modules, each into the shortest column
+    const int cols = style == 2 ? 3 : 2;
+    const float mx = style == 0 ? 40 + left_w + 30 : 40;
+    const float mw = (style == 0 ? kW - mx - 40 : kW - 80);
+    const int ncols = style == 0 ? 1 : cols;
+    const float cw = (mw - (ncols - 1) * 24) / ncols;
+    std::vector<float> col_y(static_cast<std::size_t>(ncols), body_y);
+    for (const std::string &m : profile_modules())
+    {
+        if (m[0] == '-')
+            continue;
+        const int mi = module_index(m);
+        std::vector<ProfileEntry> rows;
+        std::vector<int> stars;
+        std::string text;
+        switch (mi)
+        {
+        case 0:
+            text = profile_.bio.empty() ? "Write something about yourself: Edit profile, then About you." : profile_.bio;
+            break;
+        case 1: rows = most_played_; break;
+        case 2:
+        {
+            std::vector<Rating> top = profile_.ratings;
+            std::stable_sort(top.begin(), top.end(), [](const Rating &x, const Rating &y) { return x.stars > y.stars; });
+            for (std::size_t i = 0; i < top.size() && i < 8; ++i)
+            {
+                const bool fp = top[i].key.find("://") == std::string::npos;
+                rows.push_back({top[i].title.empty() ? top[i].key : top[i].title, top[i].source, fp ? logo_rel(top[i].key) : ""});
+                stars.push_back(top[i].stars);
+            }
+            break;
+        }
+        case 3: rows = profile_recent_; break;
+        case 4: rows = uploads_list_; break;
+        case 5:
+        {
+            const auto count = [](long long n, const char *one, const char *many) {
+                return std::to_string(n) + " " + (n == 1 ? one : many);
+            };
+            text = count(played_total_, "game played", "games played") + ", " +
+                   count(static_cast<long long>(ratings_.size()), "rating", "ratings") + ", " +
+                   count(profile_.uploads, "upload", "uploads") + ".";
+        }
+            break;
+        default: continue;
+        }
+        if (mi != 0 && mi != 5 && rows.empty())
+            text = mi == 2 ? "Rate games with the stars above Play (Square)." : mi == 4 ? "Upload .swf files from your phone or PC: see Edit profile." : "Nothing yet: play something.";
+        std::size_t c = 0;
+        for (std::size_t i = 1; i < col_y.size(); ++i)
+            if (col_y[i] < col_y[c])
+                c = i;
+        const float x = mx + c * (cw + 24);
+        const float h = 56.0f + (rows.empty() ? 90.0f : rows.size() * 64.0f + 10.0f);
+        const Rect card{x, col_y[c], cw, h};
+        list.bordered_rect(card, 10, kPanel, 1.0f, kLine);
+        list.rounded_rect({card.x, card.y, card.w, 4}, 2, band);
+        ui::text(list, fonts_.bold, kModuleNames[mi], card.x + 20, card.y + 38, 22, kText);
+        if (rows.empty())
+            ui::paragraph(list, fonts_.regular, text, card.x + 20, card.y + 76, 19, card.w - 40, 26, kMuted, 3);
+        for (std::size_t i = 0; i < rows.size(); ++i)
+        {
+            const float ry = card.y + 56 + i * 64.0f;
+            const bool img = !rows[i].image.empty();
+            if (img)
+                draw_image(list, rows[i].image, {card.x + 20, ry + 4, 72, 54}, 4);
+            const float tx = card.x + (img ? 108 : 20);
+            const float room = card.w - (tx - card.x) - (stars.empty() ? 20 : 150);
+            ui::text(list, fonts_.bold, fonts_.bold.font->fit(rows[i].title, 19, room), tx, ry + 26, 19, kText);
+            ui::text(list, fonts_.regular, fonts_.regular.font->fit(rows[i].sub, 16, room), tx, ry + 50, 16, kDim);
+            if (i < stars.size())
+                draw_stars(list, card.x + card.w - 140, ry + 30, 24, stars[i], kWarn);
+        }
+        col_y[c] += h + 24;
+    }
+
+    // editing: the rows over the page's right side
+    if (profile_edit_)
+    {
+        const Rect panel{kW - 660.0f, kMenuH + 96.0f, 640.0f, a.h - 112.0f};
+        list.shadow(panel, 16, 30, Color::rgb(0x000000, 0.5f));
+        list.bordered_rect(panel, 12, kPanel, 1.0f, kLine);
+        list.push_clip(panel);
+        const auto mods = profile_modules();
+        for (int r = 0; r < profile_edit_rows(); ++r)
+        {
+            const Rect row = profile_edit_rect(r);
+            const bool f = profile_focus_ == r && region_ == kPage;
+            const bool rh = pointer_.visible && inside(row, pointer_.x, pointer_.y);
+            list.bordered_rect(row, 8, rh ? kRowHover : kRow, f ? 3.0f : 1.0f, f ? kAccentHi : kLine);
+            std::string label, value;
+            switch (r)
+            {
+            case 0: label = "Name"; value = profile_.name; break;
+            case 1: label = "About you"; value = profile_.bio.empty() ? "(empty)" : profile_.bio; break;
+            case 2:
+                label = "Picture";
+                value = backend_.info().lan_ip.empty() ? "Upload it from the web page"
+                                                       : "Upload at " + backend_.info().lan_ip + ":" +
+                                                             std::to_string(backend_.info().ui_port) + "/#/me";
+                break;
+            case 3: label = "Layout"; value = std::string("< ") + kStyleNames[std::clamp(profile_.style, 0, 2)] + " >"; break;
+            case 4: label = "Colour"; value = std::string("< ") + kProfileColours[std::clamp(profile_.color, 0, kProfileColourCount - 1)].name + " >"; break;
+            default:
+            {
+                const std::string &m = mods[static_cast<std::size_t>(r - 5)];
+                const bool hidden = m[0] == '-';
+                label = kModuleNames[module_index(hidden ? m.substr(1) : m)];
+                value = hidden ? "Hidden" : "Shown";
+                break;
+            }
+            }
+            ui::text(list, fonts_.bold, label, row.x + 18, row.cy() + 8, 20, kText);
+            const float vw = row.w - 220;
+            ui::text(list, fonts_.regular, fonts_.regular.font->fit(value, 18, vw), row.x + row.w - 18, row.cy() + 7, 18,
+                     r >= 5 && value == "Hidden" ? kDim : kMuted, Align::right);
+        }
+        list.pop_clip();
+        ui::text(list, fonts_.regular, "Cross changes. Left and right move a section up or down.", panel.x + 20,
+                 panel.y + panel.h - 18, 16, kDim);
+    }
+    list.pop_clip();
+}
+
 void App::draw_about(gfx::DrawList &list) const
 {
     list.rounded_rect({0, kMenuH, kW, kH - kMenuH - kStatusH}, 0, kBg);
     draw_mark(list, 190, 136, 120, kMark);
     ui::text(list, fonts_.bold, "Flashpoint PS5", 340, 200, 48, kText);
-    ui::text(list, fonts_.regular, "App 0.0.7 alpha, service " + backend_.info().version, 342, 240, 22, kMuted);
+    ui::text(list, fonts_.regular, "App 0.0.8 alpha, service " + backend_.info().version, 342, 240, 22, kMuted);
     const char *const paragraphs[] = {
         "An unofficial PS5 front end for the Flashpoint Archive, the community project that preserves web games and "
         "animations. It is not made or endorsed by Flashpoint Archive.",
@@ -3246,8 +3830,8 @@ void App::draw_about(gfx::DrawList &list) const
         "Built on the Flashpoint Launcher and Flashpoint Database (MIT), ps5-native-app-boilerplate and "
         "ps5-homebrew-ui by BlackBearReloaded, PayLoader by Marice, offact and Ruffle Flash PS5 (GPL-3.0), stb, "
         "SQLite, miniz and cJSON. Fonts: Atkinson Hyperlegible and Silkscreen (SIL OFL). Music and sounds are original.",
-        "Dagobah, PiczoGame, swfchan and Flash Museum lists are read from those sites' own pages when you open "
-        "them. Their files belong to their authors. WebP pictures are decoded with libwebp (BSD).",
+        "Dagobah, PiczoGame, swfchan, Flash Museum, ArcadePrehacks and Internet Archive lists are read from those "
+        "sites' own pages when you open them. Their files belong to their authors. WebP pictures are decoded with libwebp (BSD).",
         "Licensed under the GNU GPL v3 or later. Source: github.com/Richie133/flashpointps5",
     };
     const ServiceInfo &info = backend_.info();
